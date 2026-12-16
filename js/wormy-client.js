@@ -315,9 +315,6 @@ wormy.Client = function() {
       if ($('login-redirect-btn')) {
         $('login-redirect-btn').addEventListener('click', this.startRedirectAuth_.bind(this));
       }
-      if ($('login-popup-btn')) {
-        $('login-popup-btn').addEventListener('click', this.startPopupAuth_.bind(this));
-      }
       if ($('logout-btn')) {
         $('logout-btn').addEventListener('click', this.logout_.bind(this));
       }
@@ -424,18 +421,6 @@ wormy.Client = function() {
       try {
         this.showLobbyError_('');
         await lobbyClient.startRedirectAuth({ scopes: ['profile', 'rooms'] });
-      } catch (err) {
-        this.showLobbyError_(err && err.message ? err.message : String(err));
-      }
-    },
-
-    startPopupAuth_: async function() {
-      try {
-        this.showLobbyError_('');
-        var auth = await lobbyClient.authenticateWithPopup({
-          scopes: ['profile', 'rooms'],
-        });
-        await this.onAuthenticated_(auth);
       } catch (err) {
         this.showLobbyError_(err && err.message ? err.message : String(err));
       }
