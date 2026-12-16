@@ -1,28 +1,29 @@
-function Map(w, h) {
-  this.data = [];
-  for (var i = 0; i < h; i++) {
-    this.data.push([]);
-    for (var j = 0; j < w; j++) {
-      this.data[i].push([0, 0, 0]);
-      this.data[i][j][1] = (i == 0 || j == 0 | i == h - 1 | j == w - 1 ? 1 : 0);
+(function() {
+  function LevelMap(w, h) {
+    this.data = [];
+    for (var i = 0; i < h; i++) {
+      this.data.push([]);
+      for (var j = 0; j < w; j++) {
+        this.data[i].push([0, 0, 0]);
+        this.data[i][j][1] = (i == 0 || j == 0 | i == h - 1 | j == w - 1 ? 1 : 0);
+      }
     }
   }
-}
 
-Map.prototype = {
-  drawLine: function(x, y, dx, dy, l, c) {
-    if (c === undefined) c = 1;
-    for (var i = 0; i < l; i++) {
-      this.data[y][x][1] = c;
-      x += dx;
-      y += dy;
+  LevelMap.prototype = {
+    drawLine: function(x, y, dx, dy, l, c) {
+      if (c === undefined) c = 1;
+      for (var i = 0; i < l; i++) {
+        this.data[y][x][1] = c;
+        x += dx;
+        y += dy;
+      }
     }
-  }
-};
+  };
 
-window.getLevel = function(level) {
-  level = level % 8;
-  var m = new Map(80, 50);
+  window.getLevel = function(level) {
+    level = level % 8;
+    var m = new LevelMap(80, 50);
   if (level == 1) {
     // |  |
     m.drawLine(27, 10, 0, 1, 30);
@@ -83,4 +84,5 @@ window.getLevel = function(level) {
     m.drawLine(30, 37, 1, 0, 49);
   }
   return m.data;
-};
+  };
+})();

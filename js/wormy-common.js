@@ -46,6 +46,225 @@ SocketAdapter.prototype = {
   },
 };
 
+function createLocalConnectionPair() {
+  function makeEndpoint() {
+    return {
+      closed_: false,
+      peer_: null,
+      listeners_: { message: [], close: [] },
+      addEventListener: function(type, cb) {
+        if (this.listeners_[type]) {
+          this.listeners_[type].push(cb);
+        }
+      },
+      send: function(raw) {
+        if (this.closed_ || !this.peer_ || this.peer_.closed_) return;
+        var target = this.peer_;
+        Promise.resolve().then(function() {
+          if (target.closed_) return;
+          for (var i = 0; i < target.listeners_.message.length; i++) {
+            target.listeners_.message[i]({ data: raw });
+          }
+        });
+      },
+      close: function() {
+        if (this.closed_) return;
+        this.closed_ = true;
+        var peer = this.peer_;
+        this.peer_ = null;
+        for (var i = 0; i < this.listeners_.close.length; i++) {
+          this.listeners_.close[i]();
+        }
+        if (peer && !peer.closed_) {
+          peer.close();
+        }
+      },
+    };
+  }
+  var clientConn = makeEndpoint();
+  var serverConn = makeEndpoint();
+  clientConn.peer_ = serverConn;
+  serverConn.peer_ = clientConn;
+  return { clientConn: clientConn, serverConn: serverConn };
+}
+
+/**
+ * Adapts a LobbyRoom's PeerMesh into the connection-server interface expected
+ * by wormy.Server when the local client is the room's nominated broadcaster.
+ */
+function LobbyServerTransport(room) {
+  this.room_ = room;
+  this.closed_ = false;
+  this.listeners_ = { connection: [], open: [] };
+  this.peers_ = {};
+  this.localPairs_ = [];
+
+  var self = this;
+  this.unsubs_ = [
+    room.mesh.onPeerReady(function(entry) {
+      self.ensurePeer_(entry.clientId);
+    }),
+    room.mesh.onPeerLeft(function(clientId) {
+      self.removePeer_(clientId);
+    }),
+    room.mesh.onMessage(function(fromClientId, channel, data) {
+      if (self.closed_ || channel !== 'ordered') return;
+      if (!data || typeof data !== 'object' || data.__wormy !== 'c2s') return;
+      var conn = self.ensurePeer_(fromClientId);
+      if (conn) {
+        conn.deliver_(data.raw);
+      }
+    }),
+  ];
+}
+
+LobbyServerTransport.prototype = {
+  addEventListener: function(type, cb) {
+    if (!this.listeners_[type]) return;
+    this.listeners_[type].push(cb);
+    if (type === 'connection') {
+      // Attach any peers that were already ready before wormy.Server subscribed.
+      var readyIds = this.room_.mesh.getReadyPeerIds();
+      for (var i = 0; i < readyIds.length; i++) {
+        this.ensurePeer_(readyIds[i]);
+      }
+    }
+  },
+
+  createLocalConnection: function() {
+    var pair = createLocalConnectionPair();
+    this.localPairs_.push(pair);
+    for (var i = 0; i < this.listeners_.connection.length; i++) {
+      this.listeners_.connection[i](pair.serverConn);
+    }
+    return pair.clientConn;
+  },
+
+  ensurePeer_: function(peerClientId) {
+    if (this.closed_ || peerClientId === this.room_.clientId) return null;
+    if (this.peers_[peerClientId]) {
+      return this.peers_[peerClientId];
+    }
+    var self = this;
+    var conn = {
+      peerClientId_: peerClientId,
+      closed_: false,
+      listeners_: { message: [], close: [] },
+      addEventListener: function(type, cb) {
+        if (this.listeners_[type]) {
+          this.listeners_[type].push(cb);
+        }
+      },
+      send: function(raw) {
+        if (this.closed_ || self.closed_) return;
+        self.room_.mesh.sendTo(peerClientId, 'ordered', {
+          __wormy: 's2c',
+          raw: raw,
+        });
+      },
+      deliver_: function(raw) {
+        if (this.closed_ || self.closed_) return;
+        for (var i = 0; i < this.listeners_.message.length; i++) {
+          this.listeners_.message[i]({ data: raw });
+        }
+      },
+      close: function() {
+        if (this.closed_) return;
+        this.closed_ = true;
+        delete self.peers_[peerClientId];
+        for (var i = 0; i < this.listeners_.close.length; i++) {
+          this.listeners_.close[i]();
+        }
+      },
+    };
+    this.peers_[peerClientId] = conn;
+    for (var i = 0; i < this.listeners_.connection.length; i++) {
+      this.listeners_.connection[i](conn);
+    }
+    return conn;
+  },
+
+  removePeer_: function(peerClientId) {
+    var conn = this.peers_[peerClientId];
+    if (conn) {
+      conn.close();
+    }
+  },
+
+  close: function() {
+    if (this.closed_) return;
+    this.closed_ = true;
+    for (var i = 0; i < this.unsubs_.length; i++) {
+      this.unsubs_[i]();
+    }
+    this.unsubs_ = [];
+    for (var id in this.peers_) {
+      if (Object.prototype.hasOwnProperty.call(this.peers_, id)) {
+        this.peers_[id].close();
+      }
+    }
+    this.peers_ = {};
+    for (var j = 0; j < this.localPairs_.length; j++) {
+      this.localPairs_[j].serverConn.close();
+    }
+    this.localPairs_ = [];
+  },
+};
+
+/**
+ * Adapts a LobbyRoom's PeerMesh into a single client-to-broadcaster connection
+ * for non-broadcaster peers. Automatically follows room.broadcasterClientId.
+ */
+function LobbyClientConnection(room) {
+  this.room_ = room;
+  this.closed_ = false;
+  this.listeners_ = { message: [], close: [] };
+  var self = this;
+  this.unsubMessage_ = room.mesh.onMessage(function(fromClientId, channel, data) {
+    if (self.closed_ || channel !== 'ordered') return;
+    if (!data || typeof data !== 'object' || data.__wormy !== 's2c') return;
+    if (
+      self.room_.broadcasterClientId &&
+      fromClientId !== self.room_.broadcasterClientId
+    ) {
+      return;
+    }
+    for (var i = 0; i < self.listeners_.message.length; i++) {
+      self.listeners_.message[i]({ data: data.raw });
+    }
+  });
+}
+
+LobbyClientConnection.prototype = {
+  addEventListener: function(type, cb) {
+    if (this.listeners_[type]) {
+      this.listeners_[type].push(cb);
+    }
+  },
+
+  send: function(raw) {
+    if (this.closed_) return;
+    var target = this.room_.broadcasterClientId;
+    if (!target || target === this.room_.clientId) return;
+    this.room_.mesh.sendTo(target, 'ordered', {
+      __wormy: 'c2s',
+      raw: raw,
+    });
+  },
+
+  close: function() {
+    if (this.closed_) return;
+    this.closed_ = true;
+    if (this.unsubMessage_) {
+      this.unsubMessage_();
+      this.unsubMessage_ = null;
+    }
+    for (var i = 0; i < this.listeners_.close.length; i++) {
+      this.listeners_.close[i]();
+    }
+  },
+};
+
 var wormy = function() {
 
   var adjust = function(factor, prop) {
@@ -117,6 +336,7 @@ var wormy = function() {
     ],
 
     reset: function(state) {
+      this.level = state.base.l;
       this.baseGameState_ = this.decompressGameState(state.base);
       this.moves_ = state.moves;
       this.recomputeState();

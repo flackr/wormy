@@ -6,7 +6,7 @@
 <link rel="icon" href="favicon.ico">
 <link rel="stylesheet" href="css/wormy.css">
 <link rel="manifest" href="manifest.json">
-<script src="https://flackr.github.io/lobby/client/lobby.js"></script>
+<script src="https://lobby.serializer.ca/lobby.min.js"></script>
 <script type="text/javascript" src="js/wormy-levels.js"></script>
 <script type="text/javascript" src="js/wormy-common.js"></script>
 <script type="text/javascript" src="js/wormy-server.js"></script>
@@ -29,20 +29,52 @@
 </div>
 <div id="dialogs" hidden>
   <div id="lobby" class="dialog" hidden>
-    <div class="tabs">
-      <div>Game list</div>
-      <div id="create-game-tab">Create game</div>
+    <div id="lobby-auth">
+      <h2>Wormy Lobby</h2>
+      <p id="invite-banner" class="invite-banner" hidden></p>
+      <p>Sign in with your Lobby account to list, create, or join P2P Wormy rooms.</p>
+      <div class="lobby-actions">
+        <button id="login-redirect-btn" type="button">Sign in with Lobby</button>
+        <button id="login-popup-btn" type="button">Sign in (Popup)</button>
+      </div>
     </div>
-    <div>
-      <table id="wormy-game-list">
-        <tr><td>Name</td><td>Speed</td><td></td></tr>
-      </table>
+    <div id="lobby-main" hidden>
+      <div class="lobby-user-bar">
+        <span id="lobby-user-badge"></span>
+        <button id="logout-btn" type="button">Log out</button>
+      </div>
+      <div class="tabs">
+        <div>Game list</div>
+        <div id="create-game-tab">Create game</div>
+      </div>
+      <div>
+        <div class="lobby-toolbar">
+          <form id="join-code-form" class="join-code-form">
+            <input type="text" id="join-code-input" placeholder="Join by room code...">
+            <button type="submit">Join</button>
+          </form>
+          <button id="refresh-games" type="button">Refresh</button>
+        </div>
+        <table id="wormy-game-list">
+          <tr><td>Name</td><td>Speed</td><td>Visibility</td><td></td></tr>
+        </table>
+      </div>
+      <div class="create-game-panel">
+        <label>Name: <input type="text" id="game-name" value="A wormy game"></label>
+        <label>Speed: <input type="range" id="game-speed" min="0" max="10" value="4"> <span id="game-speed-value">4</span></label>
+        <label>Visibility:
+          <select id="game-visibility">
+            <option value="public">Public</option>
+            <option value="friends">Friends only</option>
+            <option value="unlisted">Unlisted (invite code)</option>
+          </select>
+        </label>
+        <div>
+          <button id="create-game" type="button">Create P2P Game</button>
+        </div>
+      </div>
     </div>
-    <div>
-      Name: <input type="text" id="game-name" value="A wormy game."><br>
-      Speed: <input type="range" id="game-speed" min="0" max="10" value="4"><br>
-      <button id="create-game">Create</button>
-    </div>
+    <div id="lobby-error" class="lobby-error"></div>
   </div>
   <div id="loading" class="dialog" hidden>
     <p>Connecting, please wait...</p>
@@ -139,6 +171,19 @@
   <canvas id="gameCanvas" width="80" height="50"></canvas>
   <div id="gameinfo">
     <div class="dialog">
+      <div id="room-status-bar" class="room-status-bar" hidden>
+        <span id="room-status-title" class="room-title"></span>
+        <span id="room-code-badge" class="status-badge"></span>
+        <span id="room-role-badge" class="status-badge"></span>
+        <span id="reconnecting-badge" class="status-badge reconnecting" hidden>
+          <span class="reconnect-spinner"></span>
+          <span id="reconnecting-text">Reconnecting...</span>
+        </span>
+        <span class="room-status-actions">
+          <button id="copy-invite-btn" type="button" hidden>Copy Invite</button>
+          <button id="leave-game-btn" type="button">Leave</button>
+        </span>
+      </div>
       <table>
         <tbody id="players"></tbody>
       </table>
@@ -150,6 +195,7 @@
     <tr id="gameItem" class="game">
       <td><span class="name"></span></td>
       <td><span class="speed"></span></td>
+      <td><span class="visibility"></span></td>
       <td><button class="join">Join</button></td>
     </tr>
     <tr id="player" class="player">

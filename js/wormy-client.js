@@ -22,8 +22,88 @@ wormy.Client = function() {
   window.performance = window.performance ||
       {'now': function() { return (new Date()).getTime(); }};
 
-  var lobbyApi = new lobby.LobbyApi(window.location.origin.endsWith('.github.io') ?
-      'wss://flack.undo.it' : window.location.origin.replace(/^http/, 'ws'));
+  var DEFAULT_LOBBY_SERVER_URL = 'https://lobby.serializer.ca';
+
+  function getQueryParam(name) {
+    try {
+      var params = new URLSearchParams(window.location.search);
+      return params.get(name);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function getLobbyServerUrl() {
+    var override = getQueryParam('server');
+    if (override && /^https?:\/\//i.test(override.trim())) {
+      return override.trim().replace(/\/$/, '');
+    }
+    return DEFAULT_LOBBY_SERVER_URL;
+  }
+
+  function getLogLevelFromUrl() {
+    var raw = (getQueryParam('log') || '').trim().toLowerCase();
+    if (
+      raw === 'silent' ||
+      raw === 'error' ||
+      raw === 'warn' ||
+      raw === 'info' ||
+      raw === 'debug'
+    ) {
+      return raw;
+    }
+    return 'info';
+  }
+
+  function getRoomCodeFromUrl() {
+    var fromQuery = (getQueryParam('room') || '').trim();
+    if (fromQuery) return fromQuery;
+    var hash = (window.location.hash || '').replace(/^#/, '').trim();
+    if (!hash) return '';
+    if (hash.indexOf('room=') === 0) {
+      return decodeURIComponent(hash.slice(5)).trim();
+    }
+    if (hash.indexOf('=') === -1) {
+      return decodeURIComponent(hash).trim();
+    }
+    return '';
+  }
+
+  function setRoomCodeInUrl(code) {
+    try {
+      var url = new URL(window.location.href);
+      if (code) {
+        url.searchParams.set('room', code);
+      } else {
+        url.searchParams.delete('room');
+      }
+      if (url.hash) {
+        url.hash = '';
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch (e) {
+      // Ignore history API errors in restricted contexts.
+    }
+  }
+
+  function parseRoomSpeed(description, fallback) {
+    if (typeof description === 'string') {
+      var match = description.match(/speed\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+      if (match) {
+        var val = parseFloat(match[1]);
+        if (isFinite(val)) {
+          return Math.max(0, Math.min(10, val));
+        }
+      }
+    }
+    return fallback !== undefined ? fallback : 4;
+  }
+
+  var lobbyClient = new lobby.LobbyClient({
+    serverUrl: getLobbyServerUrl(),
+    persistSession: true,
+    logLevel: getLogLevelFromUrl(),
+  });
 
   var pageHidden = function() {
     return document.hidden ||
@@ -84,6 +164,13 @@ wormy.Client = function() {
     this.oos = true;
     this.dialog = null;
     this.socket = undefined;
+    this.connection_ = null;
+    this.activeRoom_ = null;
+    this.activeState_ = null;
+    this.hostTransport_ = null;
+    this.roomUnsubs_ = [];
+    this.gameListTimer_ = null;
+    this.copyResetTimer_ = null;
     this.canvas = document.getElementById('gameCanvas');
     this.lastPingUpdate_ = 0;
     this.flags = {
@@ -133,7 +220,7 @@ wormy.Client = function() {
         var spriteSheet = document.createElement('canvas');
         spriteSheet.width = s.width;
         spriteSheet.height = spriteSize * (players + 2);
-        var ctx = spriteSheet.getContext('2d');
+        var ctx = spriteSheet.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(s, 0, 0, s.width, s.height);
         for (var i = 0; i < players; i++) {
           var data = ctx.getImageData(0, spriteSize, s.width, spriteSize);
@@ -169,73 +256,355 @@ wormy.Client = function() {
       }
 
       $('create-game').addEventListener('click', this.createGame.bind(this));
+      if ($('game-speed') && $('game-speed-value')) {
+        $('game-speed-value').textContent = $('game-speed').value;
+        $('game-speed').addEventListener('input', function() {
+          $('game-speed-value').textContent = this.value;
+        });
+      }
+      if ($('login-redirect-btn')) {
+        $('login-redirect-btn').addEventListener('click', this.startRedirectAuth_.bind(this));
+      }
+      if ($('login-popup-btn')) {
+        $('login-popup-btn').addEventListener('click', this.startPopupAuth_.bind(this));
+      }
+      if ($('logout-btn')) {
+        $('logout-btn').addEventListener('click', this.logout_.bind(this));
+      }
+      if ($('refresh-games')) {
+        $('refresh-games').addEventListener('click', this.updateGameList.bind(this));
+      }
+      if ($('join-code-form')) {
+        $('join-code-form').addEventListener('submit', function(e) {
+          e.preventDefault();
+          var input = $('join-code-input');
+          var code = input ? input.value.trim() : '';
+          if (!code) return;
+          if (input) input.value = '';
+          self.connectGameByCode(code);
+        });
+      }
+      if ($('copy-invite-btn')) {
+        $('copy-invite-btn').addEventListener('click', this.copyInviteLink_.bind(this));
+      }
+      if ($('leave-game-btn')) {
+        $('leave-game-btn').addEventListener('click', this.disconnect.bind(this));
+      }
+      if ($('reconnecting-badge')) {
+        $('reconnecting-badge').addEventListener('click', function() {
+          if (self.activeRoom_ && self.activeRoom_.connectionStatus === 'disconnected') {
+            self.activeRoom_.reconnect();
+          }
+        });
+      }
+
       this.initializeDialog($('lobby'));
       this.initializeLobby();
+    },
 
-      if (window.location.hash != '') {
-        this.connectGame(window.location.hash.substr(1));
+    showLobbyError_: function(message) {
+      var el = $('lobby-error');
+      if (el) {
+        el.textContent = message || '';
+      }
+    },
+
+    updateInviteBanner_: function() {
+      var banner = $('invite-banner');
+      if (!banner) return;
+      var code = getRoomCodeFromUrl();
+      if (code) {
+        banner.textContent = 'You were invited to room ' + code + ' — sign in to join.';
+        banner.removeAttribute('hidden');
+      } else {
+        banner.textContent = '';
+        banner.setAttribute('hidden', true);
+      }
+    },
+
+    setLobbyAuthUi_: function(auth) {
+      var authEl = $('lobby-auth');
+      var mainEl = $('lobby-main');
+      var badge = $('lobby-user-badge');
+      if (auth) {
+        if (badge) {
+          badge.textContent = auth.user.alias + ' (@' + auth.user.username + ')';
+        }
+        if (authEl) authEl.setAttribute('hidden', true);
+        if (mainEl) mainEl.removeAttribute('hidden');
+        // Pre-fill Player 1 name with the user's Lobby alias if not yet customized.
+        var storage = (window.chrome && chrome.storage && chrome.storage.local) ||
+            window.localStorage;
+        if ($('name0') && (!storage || !storage['name0'])) {
+          $('name0').value = auth.user.alias;
+        }
+      } else {
+        if (badge) badge.textContent = '';
+        if (mainEl) mainEl.setAttribute('hidden', true);
+        if (authEl) authEl.removeAttribute('hidden');
+        this.updateInviteBanner_();
       }
     },
 
     initializeLobby: function() {
-      setInterval(this.updateGameList.bind(this), 8000);
-      this.updateGameList();
-    },
-
-    updateGameList: function() {
-      // Only update game list if not in a game.
-      if (this.connection_)
-        return;
-      var games = $('wormy-game-list').getElementsByTagName('tr');
-      for (var i = 1; i < games.length; i++) {
-        games[i].parentNode.removeChild(games[i]);
-      }
-      games = [];
-      var request = new XMLHttpRequest();
-      request.open("GET", (window.location.origin.endsWith('.github.io') ?
-          'https://flack.undo.it' : '') + "/list/wormy", true);
-      request.responseType = 'json';
       var self = this;
-      request.addEventListener('load', function(e) {
-        var games = request.response;
-        var gameTbl = $('wormy-game-list');
-        for (var i in games) {
-          var gameDiv = $('gameItem').cloneNode(true);
-          gameDiv.setAttribute('id', '');
-          gameDiv.querySelector('.name').textContent = games[i].name;
-          gameDiv.querySelector('.speed').textContent = games[i].speed * 10;
-          gameDiv.querySelector('.join').addEventListener('click', self.connectGame.bind(self, i));
-          gameTbl.appendChild(gameDiv);
+      this.setLobbyAuthUi_(null);
+      this.showLobbyError_('');
+      this.gameListTimer_ = setInterval(function() {
+        if (lobbyClient.session && !self.activeRoom_) {
+          self.updateGameList();
         }
-      });
-      request.send();
+      }, 8000);
+
+      (async function() {
+        try {
+          var auth =
+              (await lobbyClient.handleRedirectCallback()) ||
+              (await lobbyClient.restoreSession());
+          if (auth) {
+            await self.onAuthenticated_(auth);
+          }
+        } catch (err) {
+          self.showLobbyError_(err && err.message ? err.message : String(err));
+        }
+      })();
     },
 
-    disconnect: function() {
-      if (this.connection_) {
-        this.stop();
-        this.connection_.close();
-
-        this.showDialog($('lobby'));
+    startRedirectAuth_: async function() {
+      try {
+        this.showLobbyError_('');
+        await lobbyClient.startRedirectAuth({ scopes: ['profile', 'rooms'] });
+      } catch (err) {
+        this.showLobbyError_(err && err.message ? err.message : String(err));
       }
+    },
+
+    startPopupAuth_: async function() {
+      try {
+        this.showLobbyError_('');
+        var auth = await lobbyClient.authenticateWithPopup({
+          scopes: ['profile', 'rooms'],
+        });
+        await this.onAuthenticated_(auth);
+      } catch (err) {
+        this.showLobbyError_(err && err.message ? err.message : String(err));
+      }
+    },
+
+    onAuthenticated_: async function(auth) {
+      this.showLobbyError_('');
+      this.setLobbyAuthUi_(auth);
+      var inviteCode = getRoomCodeFromUrl();
+      if (inviteCode) {
+        await this.enterRoom_({ code: inviteCode });
+        if (this.activeRoom_) {
+          return;
+        }
+      }
+      await this.updateGameList();
+    },
+
+    logout_: async function() {
+      await this.disconnect();
+      setRoomCodeInUrl(null);
+      try {
+        await lobbyClient.logout();
+      } catch (err) {
+        // Ignore logout network errors; local session is cleared.
+      }
+      this.showLobbyError_('');
+      this.setLobbyAuthUi_(null);
+      this.showDialog($('lobby'));
+    },
+
+    updateGameList: async function() {
+      // Only update game list if authenticated and not currently in a game.
+      if (this.activeRoom_ || !lobbyClient.session)
+        return;
+      try {
+        var rooms = await lobbyClient.listRooms();
+        var gameTbl = $('wormy-game-list');
+        var rows = gameTbl.getElementsByTagName('tr');
+        while (rows.length > 1) {
+          rows[1].parentNode.removeChild(rows[1]);
+        }
+        if (rooms.length === 0) {
+          var emptyRow = document.createElement('tr');
+          emptyRow.className = 'empty-row';
+          var td = document.createElement('td');
+          td.colSpan = 4;
+          td.textContent = 'No open rooms yet — create one or join by code.';
+          emptyRow.appendChild(td);
+          gameTbl.appendChild(emptyRow);
+          return;
+        }
+        var self = this;
+        for (var i = 0; i < rooms.length; i++) {
+          var room = rooms[i];
+          var gameRow = $('gameItem').cloneNode(true);
+          gameRow.removeAttribute('id');
+          gameRow.querySelector('.name').textContent = room.name;
+          gameRow.querySelector('.speed').textContent = String(
+            parseRoomSpeed(room.description, 4)
+          );
+          var visEl = gameRow.querySelector('.visibility');
+          if (visEl) {
+            visEl.textContent = room.visibility || 'public';
+          }
+          gameRow
+            .querySelector('.join')
+            .addEventListener('click', self.connectGame.bind(self, room.id));
+          gameTbl.appendChild(gameRow);
+        }
+      } catch (err) {
+        this.showLobbyError_(err && err.message ? err.message : String(err));
+      }
+    },
+
+    updateRoomStatusBar_: function() {
+      var bar = $('room-status-bar');
+      if (!bar) return;
+      if (!this.activeRoom_) {
+        bar.setAttribute('hidden', true);
+        return;
+      }
+      bar.removeAttribute('hidden');
+      if ($('room-status-title')) {
+        $('room-status-title').textContent = this.activeRoom_.room.name;
+      }
+      if ($('room-code-badge')) {
+        $('room-code-badge').textContent = this.activeRoom_.room.code
+          ? 'Code: ' + this.activeRoom_.room.code
+          : '';
+      }
+      if ($('copy-invite-btn')) {
+        if (this.activeRoom_.room.code) {
+          $('copy-invite-btn').removeAttribute('hidden');
+        } else {
+          $('copy-invite-btn').setAttribute('hidden', true);
+        }
+      }
+      if ($('room-role-badge')) {
+        $('room-role-badge').textContent = this.activeRoom_.isBroadcaster
+          ? 'Host (epoch ' + this.activeRoom_.epoch + ')'
+          : 'Peer (epoch ' + this.activeRoom_.epoch + ')';
+      }
+    },
+
+    updateConnectionBadge_: function(event) {
+      var badge = $('reconnecting-badge');
+      var text = $('reconnecting-text');
+      if (!badge || !text) return;
+      var status = (event && event.status) ||
+          (this.activeRoom_ ? this.activeRoom_.connectionStatus : 'connected');
+      if (status === 'reconnecting') {
+        var suffix = event && event.attempt > 1 ? ' (attempt ' + event.attempt + ')' : '';
+        text.textContent = 'Reconnecting' + suffix + '...';
+        badge.classList.remove('disconnected');
+        badge.classList.add('reconnecting');
+        badge.removeAttribute('hidden');
+      } else if (status === 'disconnected' && this.activeRoom_) {
+        text.textContent = 'Disconnected — click to retry';
+        badge.classList.remove('reconnecting');
+        badge.classList.add('disconnected');
+        badge.removeAttribute('hidden');
+      } else {
+        badge.setAttribute('hidden', true);
+      }
+    },
+
+    copyInviteLink_: async function() {
+      var btn = $('copy-invite-btn');
+      var shareUrl = window.location.href;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(shareUrl);
+          if (btn) {
+            btn.textContent = 'Copied!';
+            clearTimeout(this.copyResetTimer_);
+            this.copyResetTimer_ = setTimeout(function() {
+              btn.textContent = 'Copy Invite';
+            }, 1500);
+          }
+          return;
+        }
+      } catch (e) {
+        // Fall through to prompt.
+      }
+      window.prompt('Share this room invite link:', shareUrl);
+    },
+
+    teardownTransport_: function() {
+      if (this.connection_) {
+        this.connection_.close();
+        this.connection_ = null;
+      }
+      this.socket = undefined;
       if (window.server) {
-        server.stop();
-        server.close();
+        window.server.close();
         delete window.server;
       }
-      window.location.hash = '';
+      if (this.hostTransport_) {
+        this.hostTransport_.close();
+        this.hostTransport_ = null;
+      }
     },
 
-    createGame: function() {
-      this.showDialog($('loading'));
-      var self = this;
-      var host = lobbyApi.createSession('wormy');
-      window.server = new wormy.Server(host, $('game-name').value, $('game-speed').value / 10);
+    disconnect: async function() {
+      this.stop();
+      this.teardownTransport_();
+      for (var i = 0; i < this.roomUnsubs_.length; i++) {
+        this.roomUnsubs_[i]();
+      }
+      this.roomUnsubs_ = [];
+      var room = this.activeRoom_;
+      this.activeRoom_ = null;
+      this.activeState_ = null;
+      if (room) {
+        try {
+          await room.leave();
+        } catch (e) {
+          // Ignore leave errors.
+        }
+      }
+      for (var j = 0; j < this.localPlayers_.length; j++) {
+        this.localPlayers_[j].w = -1;
+      }
+      this.resetPlayers([]);
+      setRoomCodeInUrl(null);
+      this.updateRoomStatusBar_();
+      this.updateConnectionBadge_({ status: 'connected' });
+      this.showDialog($('lobby'));
+      if (lobbyClient.session) {
+        void this.updateGameList();
+      }
+    },
 
-      host.addEventListener('open', function(id) {
-        window.location.hash = id;
-      });
-      this.connectClient(host.createLocalConnection());
+    createGame: async function() {
+      if (!lobbyClient.session) {
+        this.showLobbyError_('Please sign in first.');
+        return;
+      }
+      var name = ($('game-name').value || '').trim() || 'A wormy game';
+      var speedValue = parseFloat($('game-speed').value);
+      if (!isFinite(speedValue)) speedValue = 4;
+      var visibilityEl = $('game-visibility');
+      var visibility = visibilityEl ? visibilityEl.value : 'public';
+
+      this.showLobbyError_('');
+      this.showDialog($('loading'));
+      try {
+        var created = await lobbyClient.createRoom({
+          name: name,
+          description: 'Speed: ' + speedValue,
+          visibility: visibility,
+          persistenceMode: 'p2p_only',
+        });
+        await this.enterRoom_({ roomId: created.id }, speedValue / 10);
+      } catch (err) {
+        this.showDialog($('lobby'));
+        this.showLobbyError_(err && err.message ? err.message : String(err));
+      }
     },
 
     colourizeImageData: function(data, oldColour, colour) {
@@ -278,11 +647,13 @@ wormy.Client = function() {
       });
       var tabContainer = dialog.querySelector('.tabs');
       if (tabContainer) {
+        var tabParent = tabContainer.parentElement;
+        var tabOffset = Array.prototype.indexOf.call(tabParent.children, tabContainer);
         var enabledTabs = 0;
         var tabs = tabContainer.children;
         for (var i = 0; i < tabs.length; ++i) {
           if (tabs[i].getAttribute('disabled'))
-            dialog.children[i + 1].style.display = 'none';
+            tabParent.children[tabOffset + i + 1].style.display = 'none';
           else
             enabledTabs++;
         }
@@ -294,10 +665,10 @@ wormy.Client = function() {
           for (var i = 0; i < tabs.length; ++i) {
             if (i == index) continue;
             tabs[i].removeAttribute('active');
-            dialog.children[i + 1].style.display = 'none';
+            tabParent.children[tabOffset + i + 1].style.display = 'none';
           }
           tabs[index].setAttribute('active', true);
-          dialog.children[index + 1].style.display = '';
+          tabParent.children[tabOffset + index + 1].style.display = '';
         };
         for (var i = 0; i < tabs.length; ++i)
           tabs[i].addEventListener('click', setActiveTab.bind(null, i));
@@ -557,7 +928,7 @@ wormy.Client = function() {
         if (this.started) {
           this.stop();
         }
-      } else {
+      } else if (this.connection_) {
         this.start();
       }
     },
@@ -651,23 +1022,174 @@ wormy.Client = function() {
       }
     },
 
-    connectGame: function(id) {
+    connectGame: function(roomId) {
+      void this.enterRoom_({ roomId: roomId });
+    },
+
+    connectGameByCode: function(code) {
+      void this.enterRoom_({ code: code });
+    },
+
+    getActiveLocalWorms_: function() {
+      var list = [];
+      for (var i = 0; i < this.localPlayers_.length; i++) {
+        if (this.localPlayers_[i].w >= 0) {
+          var nameEl = $('name' + i);
+          list.push([i, this.localPlayers_[i].w, nameEl ? nameEl.value : 'Player']);
+        }
+      }
+      return list;
+    },
+
+    resolveRoomSpeed_: function(room, fallbackSpeed) {
+      if (fallbackSpeed !== undefined && isFinite(fallbackSpeed)) {
+        return fallbackSpeed;
+      }
+      if (this.activeState_) {
+        var fromState = this.activeState_.config.speed.get();
+        if (typeof fromState === 'number' && isFinite(fromState)) {
+          return fromState;
+        }
+      }
+      return parseRoomSpeed(room.room.description, 4) / 10;
+    },
+
+    startBroadcasterHost_: function(room, speed, initialState) {
+      this.hostTransport_ = new LobbyServerTransport(room);
+      window.server = new wormy.Server(
+        this.hostTransport_,
+        room.room.name,
+        speed,
+        initialState
+      );
+      return this.hostTransport_.createLocalConnection();
+    },
+
+    enterRoom_: async function(joinOptions, initialSpeed) {
+      if (!lobbyClient.session) {
+        this.showLobbyError_('Please sign in first.');
+        return;
+      }
+      if (this.activeRoom_) {
+        await this.disconnect();
+      }
+      this.showLobbyError_('');
       this.showDialog($('loading'));
-      window.location.hash = id;
-      var self = this;
-      var connection = lobbyApi.joinSession(id);
-      connection.addEventListener('open', function() {
-        self.connectClient(connection);
-      });
+      try {
+        var room = await lobbyClient.joinRoom(joinOptions);
+        var state = room.defineState({ config: { speed: 0.4 } });
+        this.activeRoom_ = room;
+        this.activeState_ = state;
+
+        var self = this;
+        this.roomUnsubs_ = [
+          room.onBroadcasterChange(function(broadcasterId, epoch) {
+            void self.handleBroadcasterChange_(broadcasterId, epoch);
+          }),
+          room.onConnectionChange(function(ev) {
+            self.updateConnectionBadge_(ev);
+          }),
+        ];
+
+        setRoomCodeInUrl(room.room.code || null);
+        this.updateRoomStatusBar_();
+        this.updateConnectionBadge_({
+          status: room.connectionStatus,
+          attempt: 0,
+        });
+
+        if (room.isBroadcaster) {
+          var speed = this.resolveRoomSpeed_(room, initialSpeed);
+          state.ordered.config.set({ speed: speed }).catch(function() {});
+          var localConn = this.startBroadcasterHost_(room, speed, null);
+          this.connectClient(localConn);
+        } else {
+          if (room.broadcasterClientId) {
+            await room.waitForMesh([room.broadcasterClientId]);
+          }
+          if (this.activeRoom_ !== room) return;
+          if (room.isBroadcaster) {
+            // Promoted while waiting for mesh!
+            var promotedSpeed = this.resolveRoomSpeed_(room, initialSpeed);
+            state.ordered.config.set({ speed: promotedSpeed }).catch(function() {});
+            var promotedConn = this.startBroadcasterHost_(
+              room,
+              promotedSpeed,
+              null
+            );
+            this.connectClient(promotedConn);
+          } else {
+            this.connectClient(new LobbyClientConnection(room));
+          }
+        }
+      } catch (err) {
+        setRoomCodeInUrl(null);
+        await this.disconnect();
+        this.showLobbyError_(err && err.message ? err.message : String(err));
+      }
+    },
+
+    handleBroadcasterChange_: async function(broadcasterId, _epoch) {
+      var room = this.activeRoom_;
+      if (!room) return;
+      this.updateRoomStatusBar_();
+
+      if (room.isBroadcaster) {
+        if (window.server) return;
+        // Take over hosting from the client's current live simulation state!
+        var reclaimedWorms = this.getActiveLocalWorms_();
+        var snapshot =
+          this.state_ && this.baseGameState_ && !this.oos
+            ? {
+                level: this.level,
+                gameInterval: this.gameInterval,
+                frame: this.frame,
+                gameStartTime: this.gameStartTime_,
+                baseGameState: this.baseGameState_,
+                moves: this.moves_,
+                state: this.state_,
+              }
+            : null;
+        this.teardownTransport_();
+        var speed = this.resolveRoomSpeed_(room);
+        var localConn = this.startBroadcasterHost_(room, speed, snapshot);
+        this.attachConnection_(localConn, true, reclaimedWorms);
+      } else if (broadcasterId) {
+        var prevWorms = this.getActiveLocalWorms_();
+        var wasHosting = Boolean(window.server);
+        if (wasHosting) {
+          this.teardownTransport_();
+        }
+        await room.waitForMesh([broadcasterId]);
+        if (this.activeRoom_ !== room || room.isBroadcaster) return;
+        if (wasHosting || !this.connection_) {
+          this.attachConnection_(new LobbyClientConnection(room), true, prevWorms);
+        } else if (this.socket) {
+          var self = this;
+          this.updatePing(function() {
+            if (prevWorms.length > 0) {
+              self.socket.emit('reclaim', prevWorms);
+            } else {
+              self.socket.emit('load');
+            }
+          });
+        }
+      }
     },
 
     connectClient: function(connection) {
       this.hideDialog();
       setTimeout(this.showDialog.bind(this, $('instructions'), true), 200);
+      this.attachConnection_(connection, false, []);
+    },
+
+    attachConnection_: function(connection, preserveLocalPlayers, reclaimedWorms) {
       this.connection_ = connection;
       this.socket = new SocketAdapter(this.connection_);
-      for (var i = 0; i < this.localPlayers_.length; i++)
-        this.localPlayers_[i].w = -1;
+      if (!preserveLocalPlayers) {
+        for (var i = 0; i < this.localPlayers_.length; i++)
+          this.localPlayers_[i].w = -1;
+      }
 
       var self = this;
       this.socket.on('load', function(data) {
@@ -695,7 +1217,11 @@ wormy.Client = function() {
       });
       this.socket.on('d', bind(this, this.eventReceived));
       this.updatePing(function() {
-        self.socket.emit('load');
+        if (reclaimedWorms && reclaimedWorms.length > 0) {
+          self.socket.emit('reclaim', reclaimedWorms);
+        } else {
+          self.socket.emit('load');
+        }
       });
     },
 

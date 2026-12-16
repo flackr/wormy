@@ -12,7 +12,7 @@ wormy.Server = function() {
   var idleFrames = 25 * 5; // 25 seconds considered idle.
   var coolDownFrames = 20; // 4 seconds between reconnects.
 
-  var Server = function(server, name, speed) {
+  var Server = function(server, name, speed, initialState) {
     wormy.Game.apply(this);
     // Set speed (0.0 - 1.0) to 125ms to 32ms.
     this.gameInterval = (32 - 125) * speed + 125;
@@ -22,9 +22,24 @@ wormy.Server = function() {
     this.worms = [];
     this.frame = 0;
     this.gameStartTime_ = performance.now();
-    this.loadLevel(0);
 
-    this.server_.addEventListener('open', this.onServerReady.bind(this, name, speed));
+    if (initialState && initialState.state && initialState.baseGameState) {
+      this.level = initialState.level || 0;
+      this.gameInterval = initialState.gameInterval || this.gameInterval;
+      this.frame = initialState.frame || 0;
+      this.gameStartTime_ = initialState.gameStartTime || performance.now();
+      this.baseGameState_ = clone(initialState.baseGameState);
+      this.moves_ = clone(initialState.moves || []);
+      while (this.moves_.length < this.playAt + 1) {
+        this.moves_.push([]);
+      }
+      this.state_ = clone(initialState.state);
+      this.foodCount = (this.state_.food || []).length;
+      this.start();
+    } else {
+      this.loadLevel(0);
+    }
+
     this.server_.addEventListener('connection', this.onConnection.bind(this));
   }
 
@@ -32,13 +47,10 @@ wormy.Server = function() {
     __proto__: wormy.Game.prototype,
 
     close: function() {
+      this.stop();
       this.server_.close();
       if (this.game_)
         this.game_.close();
-    },
-
-    onServerReady: function(name, speed) {
-      this.server_.setDescription({'name': name, 'speed': speed});
     },
 
     serverStatus: function() {
@@ -149,15 +161,21 @@ wormy.Server = function() {
         }
       }
 
-      // Find dead snakes that aren't owned by any connection.
+      // Find worms that aren't owned by any connected client (e.g. previous host left).
       for (var i = 0; i < this.state_.p.length; i++) {
-        if (accounted.indexOf(i) == -1) {
-          if (this.state_.p[i].s == 1) {
-            console.log('WARNING: Snake '+i+' was not owned by anyone but not claimable.');
+        if (accounted.indexOf(i) == -1 && this.state_.p[i].s != 2) {
+          if (this.worms.length <= i || this.worms[i].idle === undefined) {
+            this.setPlayerIdle(i, true);
+          } else if (this.frame - this.worms[i].idle > coolDownFrames * 2) {
+            this.deliverControlCommand({
+              t: 'q',
+              p: i,
+            });
             this.deliverDelayedCommand({
               t: 'd',
               p: i,
             });
+            this.setPlayerIdle(i, false);
           }
         }
       }
@@ -221,8 +239,18 @@ wormy.Server = function() {
     },
 
     createNewWormEvent: function() {
+      var assigned = {};
+      for (var c = 0; c < this.clients.length; c++) {
+        for (var w = 0; w < this.clients[c].worms.length; w++) {
+          if (this.clients[c].worms[w] >= 0) {
+            assigned[this.clients[c].worms[w]] = true;
+          }
+        }
+      }
       var i;
-      for (i = 0; i < this.state_.p.length; i++) {
+      for (i = 0; i < maxPlayers; i++) {
+        if (assigned[i]) continue;
+        if (i >= this.state_.p.length) break;
         if (this.state_.p[i].s == 2 && this.state_.p[i].t.length == 0)
           break;
       }
@@ -326,11 +354,36 @@ wormy.Server = function() {
       socket.on('load', function(data) {
         self.resetClient(socket);
       });
+      socket.on('reclaim', function(data) {
+        var i = self.clientIndex(socket);
+        if (i < 0 || !Array.isArray(data)) return;
+        for (var k = 0; k < data.length; k++) {
+          var localIndex = data[k][0];
+          var wormIndex = data[k][1];
+          var wormName = String(data[k][2] || '').substr(0, maxPlayerNameLength);
+          if (
+            wormIndex >= 0 &&
+            wormIndex < self.state_.p.length &&
+            self.state_.p[wormIndex].s != 2
+          ) {
+            while (self.clients[i].worms.length <= localIndex)
+              self.clients[i].worms.push(-1);
+            while (self.clients[i].wormNames.length <= localIndex)
+              self.clients[i].wormNames.push('');
+            while (self.clients[i].coolDown.length <= localIndex)
+              self.clients[i].coolDown.push(0);
+            self.clients[i].worms[localIndex] = wormIndex;
+            self.clients[i].wormNames[localIndex] = wormName;
+          }
+        }
+        self.resetClient(socket);
+      });
       self.clients.push({s: socket, worms: [], wormNames: [], coolDown: []});
 
       socket.on('start', function(data) {
         var localIndex = data[0];
         var i = self.clientIndex(socket);
+        if (i < 0) return;
         while (self.clients[i].worms.length <= localIndex)
           self.clients[i].worms.push(-1);
         while (self.clients[i].wormNames.length <= localIndex)
@@ -371,6 +424,7 @@ wormy.Server = function() {
       });
       socket.on('d', function(data) {
         var i = self.clientIndex(socket);
+        if (i < 0) return;
         // Don't allow commands for other players.
         if (data.p && self.clients[i].worms.indexOf(data.p) == -1) {
           // At this point the client is probably out of sync.
@@ -403,6 +457,7 @@ wormy.Server = function() {
       });
       socket.on('i', function(evt) {
         var i = self.clientIndex(socket);
+        if (i < 0) return;
         // Don't allow commands for other players.
         if (evt.d.p && self.clients[i].worms.indexOf(evt.d.p) == -1) {
           // At this point the client is probably out of sync.
@@ -437,6 +492,7 @@ wormy.Server = function() {
        */
       socket.on('lag', function(data) {
         var i = self.clientIndex(socket);
+        if (i < 0) return;
         self.sendPing(i, data);
       });
     },

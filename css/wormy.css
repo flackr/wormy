@@ -16,6 +16,10 @@ body {
   height: 100%;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 #dialogs[hidden] {
   display: none;
 }
@@ -46,11 +50,11 @@ body {
   margin: 15px;
 }
 
-#dialogs .dialog > .tabs {
+#dialogs .dialog .tabs {
   border-bottom: 1px solid #ccc;
   display: -webkit-box;
   display: -moz-box;
-  display: box;
+  display: flex;
   margin: 3px 0 0 0;
 }
 
@@ -279,27 +283,150 @@ body.touch .touch {
   width: 80%;
 }
 
-#wormy-game-list .game-list-name-column {
-  display: none;
+#wormy-game-list {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
 }
 
-#wormy-game-list > div:first-child {
-  display: none;
+#wormy-game-list td {
+  padding: 4px 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
 }
 
-.game-entry-header > * {
-  border-bottom: 1px solid #ccc !important;
+#wormy-game-list tr:first-child td {
+  font-weight: bold;
+  border-bottom: 1px solid #ccc;
 }
 
-input, button {
-  background: none;
-  color: white;
+#wormy-game-list .empty-row td {
+  color: #bbb;
+  text-align: center;
+  padding: 10px 6px;
 }
 
-.game-entry + .game-entry{
+.lobby-user-bar,
+.lobby-toolbar,
+.lobby-actions,
+.join-code-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lobby-user-bar {
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: #ddd;
+}
+
+.lobby-toolbar {
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.join-code-form input {
+  width: 160px;
+}
+
+.create-game-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.create-game-panel label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.invite-banner {
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid #38bdf8;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.lobby-error {
+  color: #f87171;
+  font-size: 13px;
+  min-height: 16px;
+}
+
+.room-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.room-status-bar .room-title {
+  font-weight: bold;
+}
+
+.room-status-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.15);
+  font-size: 11px;
+}
+
+.status-badge.reconnecting {
+  background: #d97706;
+  color: #fff;
+}
+
+.status-badge.disconnected {
+  background: #dc2626;
+  color: #fff;
   cursor: pointer;
 }
 
-.game-entry + .game-entry:hover {
-  font-weight: normal !important;
+.reconnect-spinner {
+  width: 8px;
+  height: 8px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: wormy-spin 0.8s linear infinite;
+}
+
+@keyframes wormy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+input, select, button {
+  background: rgba(20, 20, 20, 0.7);
+  border: 1px solid #888;
+  border-radius: 4px;
+  color: white;
+  padding: 3px 7px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:hover {
+  background: rgba(255, 255, 255, 0.15);
 }

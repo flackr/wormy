@@ -3,7 +3,7 @@
 // Most of the code in this file is copied or heavily derived from
 // https://developers.google.com/web/fundamentals/primers/service-workers/
 
-var CACHE_VERSION = 1; // update this value when updating the app
+var CACHE_VERSION = 2; // update this value when updating the app
 var CACHE_NAME = 'wormy-cache-v' + CACHE_VERSION;
 var urlsToCache = [
   '.',
@@ -22,14 +22,6 @@ var urlsToCache = [
   'js/wormy-common.js',
   'js/wormy-levels.js',
   'js/wormy-server.js',
-
-  // This is an external dependency, which is a little messy unless we can
-  // enable CORS (not sure if that's possible with github hosting). Basically
-  // the service worker has no way of knowing when the external js file has
-  // been updated, so it will keep serving the cached one, even if it becomes
-  // stale. When updating lobby, we'll have to update the CACHE_VERSION in this
-  // file to make the clients refresh their cache.
-  'https://flackr.github.io/lobby/client/lobby.js'
 ];
 
 // install event: is run on first pageload or whenever sw.js is modified. Note
@@ -52,6 +44,14 @@ self.addEventListener('install', function(event) {
 // actually do a network fetch, then we cache the result of the fetch for next
 // time.
 self.addEventListener('fetch', function(event) {
+  var reqUrl = new URL(event.request.url);
+  if (
+    event.request.method !== 'GET' ||
+    reqUrl.origin !== self.location.origin ||
+    reqUrl.search
+  ) {
+    return;
+  }
   event.respondWith(
     caches.match(event.request)
       .then(function(response) {
