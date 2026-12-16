@@ -131,8 +131,12 @@ LobbyServerTransport.prototype = {
     }
   },
 
-  createLocalConnection: function() {
+  createLocalConnection: function(userId, alias) {
     var pair = createLocalConnectionPair();
+    pair.serverConn.userId =
+      userId !== undefined ? userId : this.room_.userId;
+    pair.serverConn.alias = alias || '';
+    pair.serverConn.clientId = this.room_.clientId;
     this.localPairs_.push(pair);
     for (var i = 0; i < this.listeners_.connection.length; i++) {
       this.listeners_.connection[i](pair.serverConn);
@@ -146,8 +150,14 @@ LobbyServerTransport.prototype = {
       return this.peers_[peerClientId];
     }
     var self = this;
+    var peerEntry = this.room_.mesh.getPeerEntry
+      ? this.room_.mesh.getPeerEntry(peerClientId)
+      : null;
     var conn = {
       peerClientId_: peerClientId,
+      clientId: peerClientId,
+      userId: peerEntry ? peerEntry.userId : null,
+      alias: peerEntry ? peerEntry.alias || peerEntry.username || '' : '',
       closed_: false,
       listeners_: { message: [], close: [] },
       addEventListener: function(type, cb) {
@@ -295,6 +305,7 @@ var wormy = function() {
     this.moves_ = [];
     this.stepTimer_ = 0;
     this.lastStepTime_ = undefined;
+    this.clockNow_ = null;
     this.gameInterval = Game.prototype.targetGameInterval;
   };
 
@@ -387,6 +398,14 @@ var wormy = function() {
       return state;
     },
 
+    setClock: function(clockFn) {
+      this.clockNow_ = clockFn || null;
+    },
+
+    now: function() {
+      return this.clockNow_ ? this.clockNow_() : performance.now();
+    },
+
     stop: function() {
       this.stepTimer_ = 0;
       this.started = false;
@@ -395,7 +414,7 @@ var wormy = function() {
     },
 
     nextStepTimeout: function() {
-      return this.gameInterval - ((performance.now() - this.gameStartTime_) % this.gameInterval);
+      return this.gameInterval - ((this.now() - this.gameStartTime_) % this.gameInterval);
     },
 
     start: function() {
@@ -422,7 +441,7 @@ var wormy = function() {
     getPartialFrame: function(frame, offset) {
       var pf = this.frame;
       if (this.lastStepTime_)
-        pf += Math.min(1, ((new Date()).getTime() - this.lastStepTime_) / this.gameInterval);
+        pf += Math.min(1, (this.now() - this.lastStepTime_) / this.gameInterval);
       return pf;
     },
 
@@ -434,11 +453,11 @@ var wormy = function() {
     },
 
     step: function() {
-      var targetFrame = Math.floor((performance.now() - this.gameStartTime_) / this.gameInterval);
+      var targetFrame = Math.floor((this.now() - this.gameStartTime_) / this.gameInterval);
       var updated = false;
       while (this.frame < targetFrame) {
         var changed = false;
-        this.lastStepTime_ = (new Date()).getTime();
+        this.lastStepTime_ = this.now();
         // Add new frame for current moves.
         this.moves_.push([]);
         if (this.moves_.length > this.buffer) {
@@ -525,6 +544,7 @@ var wormy = function() {
             l: tailInitial,  // Length
             s: 0,  // Start alive
             n: md[i].n, // Player name
+            uid: md[i].uid, // Stable Lobby owner key (<userId>:<localIndex>)
             e: 0,  // Energy
             p: 0, // Power (none)
             f: 0  // Using power?
@@ -542,11 +562,15 @@ var wormy = function() {
           if (g.p.length > md[i].p &&
               g.p[md[i].p].t.length == 0 &&
               g.p[md[i].p].s == 1) {
+            var prevName = g.p[md[i].p].n;
+            var prevUid = g.p[md[i].p].uid;
             this.clearTail(g, md[i].p);
             g.p[md[i].p] = {
               t: [md[i].l],
               l: tailInitial,
               s: 0,
+              n: prevName,
+              uid: prevUid,
               e: 0,
               p: 0,
               f: 1

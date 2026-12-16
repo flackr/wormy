@@ -86,17 +86,63 @@ wormy.Client = function() {
     }
   }
 
-  function parseRoomSpeed(description, fallback) {
-    if (typeof description === 'string') {
-      var match = description.match(/speed\s*[:=]\s*(\d+(?:\.\d+)?)/i);
-      if (match) {
-        var val = parseFloat(match[1]);
-        if (isFinite(val)) {
-          return Math.max(0, Math.min(10, val));
+  function parseRoomMetadata(description, fallbackSpeed) {
+    var defaultSpeed = fallbackSpeed !== undefined ? fallbackSpeed : 4;
+    var meta = {
+      speed: defaultSpeed,
+      level: 1,
+      playing: null,
+    };
+    if (typeof description !== 'string' || !description.trim()) {
+      return meta;
+    }
+    var trimmed = description.trim();
+    if (trimmed.charAt(0) === '{') {
+      try {
+        var parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.speed === 'number' && isFinite(parsed.speed)) {
+            meta.speed = Math.max(0, Math.min(10, parsed.speed));
+          }
+          if (typeof parsed.level === 'number' && isFinite(parsed.level)) {
+            meta.level = Math.max(1, Math.floor(parsed.level));
+          }
+          if (typeof parsed.playing === 'number' && isFinite(parsed.playing)) {
+            meta.playing = Math.max(0, Math.floor(parsed.playing));
+          }
+          return meta;
         }
+      } catch (e) {
+        // Fall through to legacy plain-text parsing.
       }
     }
-    return fallback !== undefined ? fallback : 4;
+    var match = trimmed.match(/speed\s*[:=]\s*(\d+(?:\.\d+)?)/i);
+    if (match) {
+      var val = parseFloat(match[1]);
+      if (isFinite(val)) {
+        meta.speed = Math.max(0, Math.min(10, val));
+      }
+    }
+    var levelMatch = trimmed.match(/level\s*[:=]\s*(\d+)/i);
+    if (levelMatch) {
+      var lv = parseInt(levelMatch[1], 10);
+      if (isFinite(lv) && lv >= 1) {
+        meta.level = lv;
+      }
+    }
+    return meta;
+  }
+
+  function formatRoomMetadata(meta) {
+    return JSON.stringify({
+      speed: Math.round(Math.max(0, Math.min(10, meta.speed)) * 10) / 10,
+      level: Math.max(1, Math.floor(meta.level || 1)),
+      playing: Math.max(0, Math.floor(meta.playing || 0)),
+    });
+  }
+
+  function parseRoomSpeed(description, fallback) {
+    return parseRoomMetadata(description, fallback).speed;
   }
 
   var lobbyClient = new lobby.LobbyClient({
@@ -173,6 +219,10 @@ wormy.Client = function() {
     this.copyResetTimer_ = null;
     this.canvas = document.getElementById('gameCanvas');
     this.lastPingUpdate_ = 0;
+    this.pingInFlight_ = false;
+    this.lastPublishedDescription_ = null;
+    this.wormPlayers_ = {};
+    this.userPings_ = {};
     this.flags = {
       retro: false,
     };
@@ -432,21 +482,46 @@ wormy.Client = function() {
           var emptyRow = document.createElement('tr');
           emptyRow.className = 'empty-row';
           var td = document.createElement('td');
-          td.colSpan = 4;
+          td.colSpan = 6;
           td.textContent = 'No open rooms yet — create one or join by code.';
           emptyRow.appendChild(td);
           gameTbl.appendChild(emptyRow);
           return;
         }
+        rooms.sort(function(a, b) {
+          var aCount = typeof a.active_players === 'number' ? a.active_players : 0;
+          var bCount = typeof b.active_players === 'number' ? b.active_players : 0;
+          if (bCount !== aCount) return bCount - aCount;
+          return 0;
+        });
         var self = this;
         for (var i = 0; i < rooms.length; i++) {
           var room = rooms[i];
+          var meta = parseRoomMetadata(room.description, 4);
+          var activePlayers =
+            typeof room.active_players === 'number' ? room.active_players : 0;
           var gameRow = $('gameItem').cloneNode(true);
           gameRow.removeAttribute('id');
           gameRow.querySelector('.name').textContent = room.name;
-          gameRow.querySelector('.speed').textContent = String(
-            parseRoomSpeed(room.description, 4)
-          );
+          var playersEl = gameRow.querySelector('.players');
+          if (playersEl) {
+            if (activePlayers > 0) {
+              var label = String(activePlayers);
+              if (meta.playing !== null && meta.playing > 0) {
+                label += ' (' + meta.playing + ' playing)';
+              }
+              playersEl.textContent = label;
+              playersEl.classList.add('has-players');
+            } else {
+              playersEl.textContent = 'Empty';
+              playersEl.classList.add('empty-room');
+            }
+          }
+          var levelEl = gameRow.querySelector('.level');
+          if (levelEl) {
+            levelEl.textContent = 'Lv ' + meta.level;
+          }
+          gameRow.querySelector('.speed').textContent = String(meta.speed);
           var visEl = gameRow.querySelector('.visibility');
           if (visEl) {
             visEl.textContent = room.visibility || 'public';
@@ -471,6 +546,13 @@ wormy.Client = function() {
       bar.removeAttribute('hidden');
       if ($('room-status-title')) {
         $('room-status-title').textContent = this.activeRoom_.room.name;
+      }
+      if ($('room-level-badge')) {
+        var displayLevel =
+          typeof this.level === 'number' && isFinite(this.level)
+            ? this.level + 1
+            : parseRoomMetadata(this.activeRoom_.room.description, 4).level;
+        $('room-level-badge').textContent = 'Level ' + displayLevel;
       }
       if ($('room-code-badge')) {
         $('room-code-badge').textContent = this.activeRoom_.room.code
@@ -560,6 +642,11 @@ wormy.Client = function() {
       var room = this.activeRoom_;
       this.activeRoom_ = null;
       this.activeState_ = null;
+      this.setClock(null);
+      this.lastPublishedDescription_ = null;
+      this.pingInFlight_ = false;
+      this.wormPlayers_ = {};
+      this.userPings_ = {};
       if (room) {
         try {
           await room.leave();
@@ -596,7 +683,11 @@ wormy.Client = function() {
       try {
         var created = await lobbyClient.createRoom({
           name: name,
-          description: 'Speed: ' + speedValue,
+          description: formatRoomMetadata({
+            speed: speedValue,
+            level: 1,
+            playing: 0,
+          }),
           visibility: visibility,
           persistenceMode: 'p2p_only',
         });
@@ -771,11 +862,12 @@ wormy.Client = function() {
           {t:'m', p:this.localPlayers_[player].w, d:newdir}, offset);
     },
 
-    // Called when a worm is created, you take control immediately.
+    // Called when a worm is created or reclaimed, you take control immediately.
     takeControl: function(playerNo, localNo) {
       this.localPlayers_[localNo].w = playerNo;
       this.localPlayers_[localNo].queue = 0;
       this.localPlayers_[localNo].d = -1;
+      this.syncConnectedPlayers_();
     },
 
     resetWorm_: function(worm) {
@@ -934,80 +1026,248 @@ wormy.Client = function() {
     },
 
     resetPlayers: function(playerData) {
-      var players = $('players').getElementsByClassName('player');
-      for (var i = 0; i < players.length; i++)
-        players[i].parentNode.removeChild(players[i]);
-      for (var i = 0; i < playerData.length; i++)
-        this.playerJoined(playerData[i][0], playerData[i][1]);
+      this.wormPlayers_ = {};
+      var playersEl = $('players');
+      while (playersEl.firstChild) {
+        playersEl.removeChild(playersEl.firstChild);
+      }
+      for (var i = 0; i < playerData.length; i++) {
+        this.wormPlayers_[playerData[i][0]] = {
+          wormIndex: playerData[i][0],
+          name: playerData[i][1],
+          userId: playerData[i].length > 2 ? playerData[i][2] : null,
+        };
+      }
+      this.syncConnectedPlayers_();
     },
 
-    playerJoined: function(playerNo, name) {
-      this.playerQuit(playerNo);  // Just in case.
-      var players = $('players');
-      var player = $('player').cloneNode(true);
-      player.setAttribute('number', playerNo);
-      player.removeAttribute('id');
-      player.getElementsByClassName('name')[0].style.color =
-          drawStyle[playerNo + 3];
-      player.getElementsByClassName('name')[0].textContent = name;
-      player.getElementsByClassName('bar')[0].style.backgroundColor =
-          drawStyle[playerNo + 3];
-      player.local = false;
-      for (var i = 0; i < this.localPlayers_.length; i++) {
-        if (this.localPlayers_[i].w == playerNo)
-          player.local = true;
-      }
-      players.appendChild(player);
+    playerJoined: function(playerNo, name, userId) {
+      this.wormPlayers_[playerNo] = {
+        wormIndex: playerNo,
+        name: name,
+        userId: userId !== undefined ? userId : null,
+      };
+      this.syncConnectedPlayers_();
     },
 
     playerQuit: function(playerNo) {
-      var players = $('players').getElementsByClassName('player');
-      for (var i = 0; i < players.length; i++) {
-        if (players[i].getAttribute('number') == playerNo)
-          players[i].parentNode.removeChild(players[i]);
-      }
+      delete this.wormPlayers_[playerNo];
+      this.syncConnectedPlayers_();
     },
 
-    playerPings: function(data) {
+    playerPings: function(data, userPings) {
+      if (Array.isArray(userPings)) {
+        for (var u = 0; u < userPings.length; u++) {
+          this.userPings_[String(userPings[u][0])] = userPings[u][1];
+        }
+      }
       var players = $('players').getElementsByClassName('player');
       for (var i = 0; i < players.length; i++) {
-        var pno = parseInt(players[i].getAttribute('number'));
-        for (var j = 0; j < data.length; j++) {
-          if (pno == data[j][0]) {
+        if (players[i].classList.contains('waiting')) {
+          var uid = players[i].getAttribute('data-user-id');
+          if (uid && this.userPings_[uid] !== undefined) {
             players[i].getElementsByClassName('ping')[0].textContent =
+              '(' + this.userPings_[uid] + 'ms)';
+          }
+          continue;
+        }
+        var pno = parseInt(players[i].getAttribute('number'), 10);
+        if (Array.isArray(data)) {
+          for (var j = 0; j < data.length; j++) {
+            if (pno == data[j][0]) {
+              players[i].getElementsByClassName('ping')[0].textContent =
                 '(' + data[j][1] + 'ms)';
+            }
           }
         }
       }
     },
 
-    updateScores: function() {
-      var playerScore = function(playerNode) {
-        return (playerNode.local ? 100 : 0) + playerNode.progress;
+    syncConnectedPlayers_: function() {
+      var playersEl = $('players');
+      if (!playersEl) return;
+
+      var existingWormRows = {};
+      var existingWaitingRows = {};
+      var existing = Array.prototype.slice.call(
+        playersEl.getElementsByClassName('player'),
+        0
+      );
+      for (var e = 0; e < existing.length; e++) {
+        if (existing[e].classList.contains('waiting')) {
+          existingWaitingRows[existing[e].getAttribute('data-user-id')] = existing[e];
+        } else {
+          existingWormRows[existing[e].getAttribute('number')] = existing[e];
+        }
       }
+
+      var activeUserIds = {};
+      var seenWormKeys = {};
+      for (var key in this.wormPlayers_) {
+        if (!Object.prototype.hasOwnProperty.call(this.wormPlayers_, key)) continue;
+        var info = this.wormPlayers_[key];
+        var playerNo = info.wormIndex;
+        seenWormKeys[String(playerNo)] = true;
+        var uid = info.userId;
+        if (
+          (uid === null || uid === undefined) &&
+          this.state_ &&
+          this.state_.p &&
+          this.state_.p[playerNo] &&
+          typeof this.state_.p[playerNo].uid === 'string'
+        ) {
+          uid = this.state_.p[playerNo].uid.split(':')[0];
+        }
+        if (uid !== null && uid !== undefined) {
+          activeUserIds[String(uid)] = true;
+        }
+
+        var row = existingWormRows[String(playerNo)];
+        if (!row) {
+          row = $('player').cloneNode(true);
+          row.setAttribute('number', playerNo);
+          row.removeAttribute('id');
+          row.getElementsByClassName('name')[0].style.color =
+            drawStyle[playerNo + 3];
+          row.getElementsByClassName('bar')[0].style.backgroundColor =
+            drawStyle[playerNo + 3];
+          playersEl.appendChild(row);
+        }
+        row.getElementsByClassName('name')[0].textContent = info.name;
+        row.local = false;
+        for (var l = 0; l < this.localPlayers_.length; l++) {
+          if (this.localPlayers_[l].w == playerNo) {
+            row.local = true;
+            break;
+          }
+        }
+        if (
+          uid !== null &&
+          uid !== undefined &&
+          this.userPings_[String(uid)] !== undefined &&
+          !row.getElementsByClassName('ping')[0].textContent
+        ) {
+          row.getElementsByClassName('ping')[0].textContent =
+            '(' + this.userPings_[String(uid)] + 'ms)';
+        }
+      }
+
+      // Remove stale worm rows.
+      for (var wormKey in existingWormRows) {
+        if (
+          Object.prototype.hasOwnProperty.call(existingWormRows, wormKey) &&
+          !seenWormKeys[wormKey]
+        ) {
+          playersEl.removeChild(existingWormRows[wormKey]);
+        }
+      }
+
+      // Collect all connected Lobby users (local + room peers) who haven't spawned a worm yet.
+      var waitingUsers = {};
+      if (this.activeRoom_) {
+        var localUid = String(this.activeRoom_.userId);
+        var localAlias =
+          (lobbyClient.session &&
+            lobbyClient.session.user &&
+            (lobbyClient.session.user.alias || lobbyClient.session.user.username)) ||
+          ($('name0') ? $('name0').value : 'You');
+        if (!activeUserIds[localUid]) {
+          waitingUsers[localUid] = {
+            userId: localUid,
+            alias: localAlias + ' (you)',
+            isLocal: true,
+          };
+        }
+        var peers = this.activeRoom_.getPeers ? this.activeRoom_.getPeers() : [];
+        for (var p = 0; p < peers.length; p++) {
+          var peer = peers[p];
+          var peerUid = String(peer.userId);
+          if (activeUserIds[peerUid] || waitingUsers[peerUid]) continue;
+          waitingUsers[peerUid] = {
+            userId: peerUid,
+            alias: peer.alias || peer.username || 'Player',
+            isLocal: false,
+          };
+        }
+      }
+
+      // Add/update waiting player rows.
+      for (var wUid in waitingUsers) {
+        if (!Object.prototype.hasOwnProperty.call(waitingUsers, wUid)) continue;
+        var wInfo = waitingUsers[wUid];
+        var wRow = existingWaitingRows[wUid];
+        if (!wRow) {
+          wRow = $('waitingPlayer').cloneNode(true);
+          wRow.removeAttribute('id');
+          wRow.setAttribute('data-user-id', wUid);
+          playersEl.appendChild(wRow);
+        }
+        wRow.local = wInfo.isLocal;
+        wRow.waiting = true;
+        wRow.getElementsByClassName('name')[0].textContent = wInfo.alias;
+        var statusText = wInfo.isLocal
+          ? document.body.classList.contains('touch')
+            ? 'Tap center to join'
+            : 'Press Enter to join'
+          : 'Waiting...';
+        wRow.getElementsByClassName('status-text')[0].textContent = statusText;
+        var pingVal =
+          this.userPings_[wUid] !== undefined
+            ? this.userPings_[wUid]
+            : wInfo.isLocal && this.activeRoom_ && this.activeRoom_.rttMs !== null
+              ? this.activeRoom_.rttMs
+              : null;
+        if (pingVal !== null) {
+          wRow.getElementsByClassName('ping')[0].textContent = '(' + pingVal + 'ms)';
+        }
+      }
+
+      // Remove waiting rows for users who spawned a worm or left.
+      for (var oldUid in existingWaitingRows) {
+        if (
+          Object.prototype.hasOwnProperty.call(existingWaitingRows, oldUid) &&
+          !waitingUsers[oldUid]
+        ) {
+          playersEl.removeChild(existingWaitingRows[oldUid]);
+        }
+      }
+    },
+
+    updateScores: function() {
+      this.syncConnectedPlayers_();
+      var playerScore = function(playerNode) {
+        if (playerNode.classList.contains('waiting')) {
+          return playerNode.local ? -10 : -20;
+        }
+        return (playerNode.local ? 100 : 0) + (playerNode.progress || 0);
+      };
       var goal = this.getEndGoal();
       var players = Array.prototype.slice.call(
-          $('players').getElementsByClassName('player'), 0);
+        $('players').getElementsByClassName('player'),
+        0
+      );
       if (players.length == 0) return;
       var parentNode = players[0].parentNode;
       var inorder = true;
       for (var i = 0; i < players.length; i++) {
-        var pno = parseInt(players[i].getAttribute('number'));
-        var progress = 0;
-        var energy = 0;
-        var powerup = 0;
-        if (this.state_.p.length > pno && this.state_.p[pno].t) {
-          progress = this.state_.p[pno].t.length / goal;
-          energy = this.state_.p[pno].e;
-          powerup = this.state_.p[pno].p;
+        if (!players[i].classList.contains('waiting')) {
+          var pno = parseInt(players[i].getAttribute('number'), 10);
+          var progress = 0;
+          var energy = 0;
+          var powerup = 0;
+          if (this.state_.p.length > pno && this.state_.p[pno].t) {
+            progress = this.state_.p[pno].t.length / goal;
+            energy = this.state_.p[pno].e;
+            powerup = this.state_.p[pno].p;
+          }
+          if (progress > 1) progress = 1;
+          var ebar = players[i].getElementsByClassName('energy-bar')[0];
+          ebar.style.width = Math.round(100 * energy) + '%';
+          ebar.style.backgroundColor = drawStyle[2 + powerup];
+          var pbar = players[i].getElementsByClassName('bar')[0];
+          pbar.style.width = Math.round(100 * progress) + '%';
+          players[i].progress = progress;
         }
-        if (progress > 1) progress = 1;
-        var ebar = players[i].getElementsByClassName('energy-bar')[0];
-        ebar.style.width = Math.round(100 * energy) + '%';
-        ebar.style.backgroundColor = drawStyle[2 + powerup];
-        var pbar = players[i].getElementsByClassName('bar')[0];
-        pbar.style.width = Math.round(100 * progress) + '%';
-        players[i].progress = progress;
         if (i > 0 && playerScore(players[i - 1]) < playerScore(players[i]))
           inorder = false;
       }
@@ -1054,15 +1314,43 @@ wormy.Client = function() {
       return parseRoomSpeed(room.room.description, 4) / 10;
     },
 
+    handleHostStatusChange_: function(status) {
+      var room = this.activeRoom_;
+      if (!room || !room.isBroadcaster) return;
+      var desc = formatRoomMetadata({
+        speed: status.speed * 10,
+        level: status.level + 1,
+        playing: status.activeWorms,
+      });
+      if (desc === this.lastPublishedDescription_) return;
+      this.lastPublishedDescription_ = desc;
+      room.description.set(desc).catch(function() {});
+    },
+
     startBroadcasterHost_: function(room, speed, initialState) {
+      var self = this;
+      this.lastPublishedDescription_ = null;
       this.hostTransport_ = new LobbyServerTransport(room);
       window.server = new wormy.Server(
         this.hostTransport_,
         room.room.name,
         speed,
-        initialState
+        {
+          clockNow: function() {
+            return room.now();
+          },
+          initialState: initialState,
+          onStatusChange: function(status) {
+            self.handleHostStatusChange_(status);
+          },
+        }
       );
-      return this.hostTransport_.createLocalConnection();
+      var localAlias =
+        (lobbyClient.session &&
+          lobbyClient.session.user &&
+          (lobbyClient.session.user.alias || lobbyClient.session.user.username)) ||
+        '';
+      return this.hostTransport_.createLocalConnection(room.userId, localAlias);
     },
 
     enterRoom_: async function(joinOptions, initialSpeed) {
@@ -1080,6 +1368,10 @@ wormy.Client = function() {
         var state = room.defineState({ config: { speed: 0.4 } });
         this.activeRoom_ = room;
         this.activeState_ = state;
+        // Drive Wormy's game clock from Lobby's synchronized server clock.
+        this.setClock(function() {
+          return room.now();
+        });
 
         var self = this;
         this.roomUnsubs_ = [
@@ -1089,6 +1381,15 @@ wormy.Client = function() {
           room.onConnectionChange(function(ev) {
             self.updateConnectionBadge_(ev);
           }),
+          room.description.on(function() {
+            self.updateRoomStatusBar_();
+          }),
+          room.mesh.onPeerReady(function() {
+            self.syncConnectedPlayers_();
+          }),
+          room.mesh.onPeerLeft(function() {
+            self.syncConnectedPlayers_();
+          }),
         ];
 
         setRoomCodeInUrl(room.room.code || null);
@@ -1097,6 +1398,7 @@ wormy.Client = function() {
           status: room.connectionStatus,
           attempt: 0,
         });
+        this.syncConnectedPlayers_();
 
         if (room.isBroadcaster) {
           var speed = this.resolveRoomSpeed_(room, initialSpeed);
@@ -1165,21 +1467,26 @@ wormy.Client = function() {
         if (wasHosting || !this.connection_) {
           this.attachConnection_(new LobbyClientConnection(room), true, prevWorms);
         } else if (this.socket) {
-          var self = this;
-          this.updatePing(function() {
-            if (prevWorms.length > 0) {
-              self.socket.emit('reclaim', prevWorms);
-            } else {
-              self.socket.emit('load');
-            }
-          });
+          if (prevWorms.length > 0) {
+            this.socket.emit('reclaim', prevWorms);
+          } else {
+            this.socket.emit('load');
+          }
+          this.updatePing();
         }
       }
     },
 
     connectClient: function(connection) {
       this.hideDialog();
-      setTimeout(this.showDialog.bind(this, $('instructions'), true), 200);
+      var self = this;
+      setTimeout(function() {
+        if (!self.activeRoom_) return;
+        for (var i = 0; i < self.localPlayers_.length; i++) {
+          if (self.localPlayers_[i].w >= 0) return;
+        }
+        self.showDialog($('instructions'), true);
+      }, 200);
       this.attachConnection_(connection, false, []);
     },
 
@@ -1195,11 +1502,14 @@ wormy.Client = function() {
       this.socket.on('load', function(data) {
         self.stop();
         self.frame = data.f;
-        self.serverStartTime_ = data.st;
-        self.gameStartTime_ = data.st + self.serverTimeDiff_;
+        self.gameStartTime_ = data.st;
+        if (data.i) {
+          self.gameInterval = data.i;
+        }
         self.reset(data.s);
         self.layout();
         self.resetPlayers(data.p);
+        self.updateRoomStatusBar_();
         self.oos = false;
         self.start();
       });
@@ -1208,42 +1518,46 @@ wormy.Client = function() {
       });
       this.socket.on('c', function(data) {
         if (data.t == 'j') {
-          self.playerJoined(data.p, data.n);
+          self.playerJoined(data.p, data.n, data.u);
         } else if (data.t == 'q') {
           self.playerQuit(data.p);
         } else if (data.t == 'p') {
-          self.playerPings(data.d);
+          self.playerPings(data.d, data.u);
         }
       });
       this.socket.on('d', bind(this, this.eventReceived));
-      this.updatePing(function() {
-        if (reclaimedWorms && reclaimedWorms.length > 0) {
-          self.socket.emit('reclaim', reclaimedWorms);
-        } else {
-          self.socket.emit('load');
-        }
-      });
+      if (reclaimedWorms && reclaimedWorms.length > 0) {
+        this.socket.emit('reclaim', reclaimedWorms);
+      } else {
+        this.socket.emit('load');
+      }
+      if (this.activeRoom_ && this.activeRoom_.rttMs !== null) {
+        this.userPings_[String(this.activeRoom_.userId)] = this.activeRoom_.rttMs;
+        this.socket.emit('lag', this.activeRoom_.rttMs);
+      }
+      this.updatePing();
     },
 
-    updatePing: function(andThen) {
-      if (!this.socket)
+    updatePing: function() {
+      var room = this.activeRoom_;
+      if (!this.socket || !room || !room.isServerWsConnected || this.pingInFlight_) {
         return;
+      }
+      this.pingInFlight_ = true;
+      this.lastPingUpdate_ = performance.now();
       var self = this;
-      var pingStart;
-      this.socket.on('t', function(data) {
-        var timeNow = performance.now();
-        var ping = timeNow - pingStart;
-        // Remove half a ping time to account for time for server message to get here.
-        self.serverTimeDiff_ = timeNow - 0.5 * ping - data.ct;
-        self.gameStartTime_ = self.serverStartTime_ + self.serverTimeDiff_;
-        self.gameInterval = data.i;
-        console.log('ping of ' + ping + ', game interval: ' + self.gameInterval);
-        self.socket.emit('lag', Math.round(ping));
-        if (andThen)
-          andThen();
-      });
-      this.socket.emit('t');
-      this.lastPingUpdate_ = pingStart = performance.now();
+      room
+        .syncTime()
+        .then(function(sample) {
+          self.pingInFlight_ = false;
+          if (self.activeRoom_ !== room || !self.socket) return;
+          var rtt = Math.round(sample.rttMs);
+          self.userPings_[String(room.userId)] = rtt;
+          self.socket.emit('lag', rtt);
+        })
+        .catch(function() {
+          self.pingInFlight_ = false;
+        });
     },
 
     eventReceived: function(evt) {
@@ -1319,7 +1633,7 @@ wormy.Client = function() {
       // Minimap eventually?
       // this.draw(this.baseGameState_, 0, 0, 80, 50, 80, 50);
       this.updateScores();
-      if (performance.now() - this.lastPingUpdate_ > 5000)
+      if (performance.now() - this.lastPingUpdate_ > 10000)
         this.updatePing();
     },
 

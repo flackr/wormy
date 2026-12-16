@@ -1,8 +1,9 @@
 <!DOCTYPE HTML>
-<html>
+<html lang="en">
 <head>
-<title>Wormy - A network multiplayer worm game</title>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Wormy - A network multiplayer worm game</title>
 <link rel="icon" href="favicon.ico">
 <link rel="stylesheet" href="css/wormy.css">
 <link rel="manifest" href="manifest.json">
@@ -56,7 +57,7 @@
           <button id="refresh-games" type="button">Refresh</button>
         </div>
         <table id="wormy-game-list">
-          <tr><td>Name</td><td>Speed</td><td>Visibility</td><td></td></tr>
+          <tr><td>Name</td><td>Players</td><td>Level</td><td>Speed</td><td>Visibility</td><td></td></tr>
         </table>
       </div>
       <div class="create-game-panel">
@@ -173,6 +174,7 @@
     <div class="dialog">
       <div id="room-status-bar" class="room-status-bar" hidden>
         <span id="room-status-title" class="room-title"></span>
+        <span id="room-level-badge" class="status-badge"></span>
         <span id="room-code-badge" class="status-badge"></span>
         <span id="room-role-badge" class="status-badge"></span>
         <span id="reconnecting-badge" class="status-badge reconnecting" hidden>
@@ -194,6 +196,8 @@
   <table>
     <tr id="gameItem" class="game">
       <td><span class="name"></span></td>
+      <td><span class="players"></span></td>
+      <td><span class="level"></span></td>
       <td><span class="speed"></span></td>
       <td><span class="visibility"></span></td>
       <td><button class="join">Join</button></td>
@@ -202,6 +206,11 @@
       <td><span class="name"></span></td>
       <td><span class="ping"></span></td>
       <td class="fill progress"><div><div class="bar"></div><div class="energy-bar"></div></div></td>
+    </tr>
+    <tr id="waitingPlayer" class="player waiting">
+      <td><span class="name"></span></td>
+      <td><span class="ping"></span></td>
+      <td class="fill waiting-status"><span class="status-text"></span></td>
     </tr>
   </table>
 </div>
