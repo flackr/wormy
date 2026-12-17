@@ -440,7 +440,7 @@ var wormy = function() {
 
     getPartialFrame: function(frame, offset) {
       var pf = this.frame;
-      if (this.lastStepTime_)
+      if (this.lastStepTime_ !== undefined)
         pf += Math.min(1, (this.now() - this.lastStepTime_) / this.gameInterval);
       return pf;
     },
