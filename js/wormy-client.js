@@ -220,6 +220,9 @@ wormy.Client = function() {
     this.canvas = document.getElementById('gameCanvas');
     this.lastPingUpdate_ = 0;
     this.pingInFlight_ = false;
+    this.lastOosTime_ = 0;
+    this.hiddenAt_ = 0;
+    this.wasReconnecting_ = false;
     this.lastPublishedDescription_ = null;
     this.wormPlayers_ = {};
     this.userPings_ = {};
@@ -630,6 +633,9 @@ wormy.Client = function() {
       this.setClock(null);
       this.lastPublishedDescription_ = null;
       this.pingInFlight_ = false;
+      this.lastOosTime_ = 0;
+      this.hiddenAt_ = 0;
+      this.wasReconnecting_ = false;
       this.wormPlayers_ = {};
       this.userPings_ = {};
       if (room) {
@@ -1002,11 +1008,17 @@ wormy.Client = function() {
 
     handleBackground_: function() {
       if (pageHidden()) {
+        this.hiddenAt_ = performance.now();
         if (this.started) {
           this.stop();
         }
       } else if (this.connection_) {
+        var hiddenMs = this.hiddenAt_ ? performance.now() - this.hiddenAt_ : 0;
+        this.hiddenAt_ = 0;
         this.start();
+        if (this.socket && (this.oos || hiddenMs > 1500)) {
+          this.socket.emit('load');
+        }
       }
     },
 
@@ -1365,6 +1377,19 @@ wormy.Client = function() {
           }),
           room.onConnectionChange(function(ev) {
             self.updateConnectionBadge_(ev);
+            if (ev.status === 'reconnecting') {
+              self.wasReconnecting_ = true;
+            } else if (ev.status === 'connected' && self.wasReconnecting_) {
+              self.wasReconnecting_ = false;
+              if (!room.isBroadcaster && self.socket) {
+                var activeWorms = self.getActiveLocalWorms_();
+                if (activeWorms.length > 0) {
+                  self.socket.emit('reclaim', activeWorms);
+                } else {
+                  self.socket.emit('load');
+                }
+              }
+            }
           }),
           room.description.on(function() {
             self.updateRoomStatusBar_();
@@ -1546,10 +1571,16 @@ wormy.Client = function() {
     },
 
     eventReceived: function(evt) {
-      if (!this.addEvent(evt) && !this.oos) {
-        console.log('out of sync');
-        this.socket.emit('oos', [this.frame, evt.f]);
-        this.oos = true;
+      if (!this.addEvent(evt)) {
+        var now = performance.now();
+        if (!this.oos || now - this.lastOosTime_ > 1000) {
+          console.log(
+            'out of sync (local f# ' + this.frame + ', evt f# ' + evt.f + ')'
+          );
+          this.socket.emit('oos', [this.frame, evt.f]);
+          this.oos = true;
+          this.lastOosTime_ = now;
+        }
       }
     },
 

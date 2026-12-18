@@ -304,6 +304,7 @@ var wormy = function() {
     this.frame = 0;
     this.moves_ = [];
     this.stepTimer_ = 0;
+    this.useTimeoutLoop_ = false;
     this.lastStepTime_ = undefined;
     this.clockNow_ = null;
     this.gameInterval = Game.prototype.targetGameInterval;
@@ -407,26 +408,54 @@ var wormy = function() {
     },
 
     stop: function() {
-      this.stepTimer_ = 0;
+      if (this.stepTimer_) {
+        if (this.useTimeoutLoop_) {
+          clearTimeout(this.stepTimer_);
+        } else if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.stepTimer_);
+        }
+        this.stepTimer_ = 0;
+      }
       this.started = false;
       this.lastStepTime_ = undefined;
       this.lastSyncFrame = undefined;
     },
 
     nextStepTimeout: function() {
-      return this.gameInterval - ((this.now() - this.gameStartTime_) % this.gameInterval);
+      var elapsed = this.now() - this.gameStartTime_;
+      var mod = ((elapsed % this.gameInterval) + this.gameInterval) % this.gameInterval;
+      return this.gameInterval - mod;
+    },
+
+    scheduleNextStep_: function() {
+      if (!this.started || this.stepTimer_) return;
+      if (this.useTimeoutLoop_) {
+        var delay = Math.max(10, Math.min(this.gameInterval, this.nextStepTimeout()));
+        this.stepTimer_ = setTimeout(bind(this, this.onStepTimer_), delay);
+      } else {
+        this.stepTimer_ = requestAnimationFrame(bind(this, this.onStepTimer_));
+      }
+    },
+
+    onStepTimer_: function() {
+      this.stepTimer_ = 0;
+      if (!this.started) return;
+      this.step();
+      this.scheduleNextStep_();
     },
 
     start: function() {
+      this.stop();
       this.started = true;
       this.step();
+      this.scheduleNextStep_();
     },
 
     addEvent: function(evt) {
-      // We should always be at least as far as the frame we receive input for.
-      // Note: we could check this.started and rely on the requestAnimationFrame to step.
-      while (this.frame < evt.f - this.playAt)
-        this.step();
+      // Catch up to at least evt.f - playAt without spinning if evt.f is ahead of the clock.
+      while (this.frame < evt.f - this.playAt) {
+        if (!this.step()) break;
+      }
       var move_i = this.moves_.length - this.playAt - (this.frame - evt.f) - 1;
       if (move_i < 0 || move_i >= this.moves_.length) {
         console.log('Refusing move for '+evt.f+' because currently at '+this.frame+' and move window extends only '+this.playAt+' frames in future.');
@@ -456,7 +485,6 @@ var wormy = function() {
       var targetFrame = Math.floor((this.now() - this.gameStartTime_) / this.gameInterval);
       var updated = false;
       while (this.frame < targetFrame) {
-        var changed = false;
         this.lastStepTime_ = this.now();
         // Add new frame for current moves.
         this.moves_.push([]);
@@ -474,8 +502,6 @@ var wormy = function() {
         this.frame++;
         updated = true;
       }
-      if (this.started)
-        this.stepTimer_ = requestAnimationFrame(bind(this, this.step));
       return updated;
     },
 

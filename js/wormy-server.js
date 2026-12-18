@@ -34,6 +34,9 @@ wormy.Server = function() {
 
   var Server = function(server, name, speed, options) {
     wormy.Game.apply(this);
+    // Tick via setTimeout rather than requestAnimationFrame so the broadcaster
+    // host continues advancing frames even if its browser tab is backgrounded.
+    this.useTimeoutLoop_ = true;
     var opts = options || {};
     var initialState =
       opts.initialState || (opts.state && opts.baseGameState ? opts : null);
@@ -252,11 +255,20 @@ wormy.Server = function() {
     },
 
     step: function() {
-      wormy.Game.prototype.step.call(this);
-      if (this.frame % 30 == 0 && this.foodCount < this.computeMaxFood())
-        this.spawnFood();
-      if (this.frame % 60 == 0)
-        this.disconnectIdleWorms();
+      var prevFrame = this.frame;
+      var updated = wormy.Game.prototype.step.call(this);
+      if (updated) {
+        if (
+          Math.floor(this.frame / 30) > Math.floor(prevFrame / 30) &&
+          this.foodCount < this.computeMaxFood()
+        ) {
+          this.spawnFood();
+        }
+        if (Math.floor(this.frame / 60) > Math.floor(prevFrame / 60)) {
+          this.disconnectIdleWorms();
+        }
+      }
+      return updated;
     },
 
     computeMaxFood: function() {
@@ -376,6 +388,9 @@ wormy.Server = function() {
     },
 
     resetClient: function(socket) {
+      if (this.started) {
+        this.step();
+      }
       var players = [];
       var included = {};
       for (var i = 0; i < this.clients.length; i++) {
@@ -509,6 +524,9 @@ wormy.Server = function() {
     },
 
     deliverDelayedCommand: function(cmd) {
+      if (this.started) {
+        this.step();
+      }
       // Delayed events happen on this frame.
       var evt = {f:this.frame, d:cmd};
       this.addEvent(evt);
@@ -518,6 +536,9 @@ wormy.Server = function() {
     },
 
     deliverImmediateCommand: function(socket, evt) {
+      if (this.started) {
+        this.step();
+      }
       if (this.addEvent(evt)) {
         for (var i = 0; i < this.clients.length; i++) {
           if (this.clients[i].s != socket)
@@ -528,6 +549,10 @@ wormy.Server = function() {
         // they're out of sync.
         console.log('WARNING: Lag or out of sync: sent event for f# ' + evt.f + ' on f# ' + this.frame);
         this.resetClient(socket);
+        var idx = this.clientIndex(socket);
+        if (idx >= 0) {
+          this.emitAssignedControls_(idx);
+        }
       }
     },
 
@@ -592,6 +617,23 @@ wormy.Server = function() {
       socket.on('load', function() {
         var i = self.clientIndex(socket);
         if (i < 0) return;
+        self.reattachUserWorms_(i);
+        self.resetClient(socket);
+        self.emitAssignedControls_(i);
+      });
+
+      socket.on('oos', function(data) {
+        var i = self.clientIndex(socket);
+        if (i < 0) return;
+        console.log(
+          'INFO: Resyncing out-of-sync client ' +
+            addr +
+            ' (' +
+            JSON.stringify(data) +
+            ' vs server f# ' +
+            self.frame +
+            ')'
+        );
         self.reattachUserWorms_(i);
         self.resetClient(socket);
         self.emitAssignedControls_(i);
