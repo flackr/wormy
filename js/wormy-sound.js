@@ -46,7 +46,7 @@ wormy.SoundEngine = function() {
         try {
           this.ctx_ = new AudioCtx();
           this.masterGain_ = this.ctx_.createGain();
-          this.masterGain_.gain.value = 0.35;
+          this.masterGain_.gain.value = 0.45;
           this.masterGain_.connect(this.ctx_.destination);
         } catch (e) {
           this.ctx_ = null;
@@ -297,7 +297,9 @@ wormy.SoundEngine = function() {
 
     /**
      * Synchronizes ongoing looping sounds for active powers:
-     *   activeMap = { 1: bool (speed), 2: bool (burrow), 4: bool (freeze) }
+     *   activeMap = { 1: number|bool (speed), 2: number|bool (burrow), 4: number|bool (freeze) }
+     * Numeric values in (0..1] scale the ongoing loop volume so both local
+     * (1.0) and remote (e.g. 0.65) powerups are audible.
      */
     syncOngoingPowers: function(activeMap) {
       var ctx = this.getReadyContext_();
@@ -308,23 +310,31 @@ wormy.SoundEngine = function() {
       var ongoingIds = [1, 2, 4];
       for (var i = 0; i < ongoingIds.length; i++) {
         var pid = ongoingIds[i];
-        var shouldPlay = Boolean(activeMap && activeMap[pid]);
-        if (shouldPlay && !this.ongoing_[pid]) {
-          this.startOngoing_(ctx, pid);
-        } else if (!shouldPlay && this.ongoing_[pid]) {
+        var raw = activeMap ? activeMap[pid] : 0;
+        var level =
+          typeof raw === 'number'
+            ? clamp(raw, 0, 1)
+            : raw
+            ? 1
+            : 0;
+        if (level > 0 && !this.ongoing_[pid]) {
+          this.startOngoing_(ctx, pid, level);
+        } else if (level > 0 && this.ongoing_[pid]) {
+          this.ongoing_[pid].setLevel(level);
+        } else if (level <= 0 && this.ongoing_[pid]) {
           this.stopOngoing_(pid);
         }
       }
     },
 
-    startOngoing_: function(ctx, powerId) {
+    startOngoing_: function(ctx, powerId, level) {
       var handle = null;
       if (powerId === 1) {
-        handle = this.createSpeedLoop_(ctx);
+        handle = this.createSpeedLoop_(ctx, level);
       } else if (powerId === 2) {
-        handle = this.createBurrowLoop_(ctx);
+        handle = this.createBurrowLoop_(ctx, level);
       } else if (powerId === 4) {
-        handle = this.createFreezeLoop_(ctx);
+        handle = this.createFreezeLoop_(ctx, level);
       }
       if (handle) {
         this.ongoing_[powerId] = handle;
@@ -347,12 +357,33 @@ wormy.SoundEngine = function() {
       }
     },
 
-    createLoopHandle_: function(ctx, outGain, targetGain, stoppables, nodes) {
+    createLoopHandle_: function(ctx, outGain, baseGain, initialLevel, stoppables, nodes) {
       var now = ctx.currentTime;
+      var currentLevel = clamp(initialLevel !== undefined ? initialLevel : 1, 0, 1);
       outGain.gain.setValueAtTime(0.0001, now);
-      outGain.gain.linearRampToValueAtTime(targetGain, now + 0.05);
+      outGain.gain.linearRampToValueAtTime(
+        Math.max(0.0001, baseGain * currentLevel),
+        now + 0.05
+      );
       var stopped = false;
       return {
+        setLevel: function(nextLevel) {
+          if (stopped) return;
+          var clamped = clamp(nextLevel, 0, 1);
+          if (Math.abs(clamped - currentLevel) < 0.01) return;
+          currentLevel = clamped;
+          try {
+            var t = ctx.currentTime;
+            outGain.gain.cancelScheduledValues(t);
+            outGain.gain.setValueAtTime(Math.max(0.0001, outGain.gain.value), t);
+            outGain.gain.linearRampToValueAtTime(
+              Math.max(0.0001, baseGain * currentLevel),
+              t + 0.05
+            );
+          } catch (e) {
+            // Ignore audio param errors.
+          }
+        },
         stop: function() {
           if (stopped) return;
           stopped = true;
@@ -385,7 +416,7 @@ wormy.SoundEngine = function() {
       };
     },
 
-    createSpeedLoop_: function(ctx) {
+    createSpeedLoop_: function(ctx, level) {
       // Rapid pulsing turbo hum.
       var now = ctx.currentTime;
       var osc1 = ctx.createOscillator();
@@ -424,13 +455,14 @@ wormy.SoundEngine = function() {
       return this.createLoopHandle_(
         ctx,
         outGain,
-        0.14,
+        0.16,
+        level,
         [osc1, osc2, lfo],
         [osc1, osc2, lfo, lfoGain, filter, outGain]
       );
     },
 
-    createBurrowLoop_: function(ctx) {
+    createBurrowLoop_: function(ctx, level) {
       // Muffled subterranean digging rumble.
       var now = ctx.currentTime;
       var noise = ctx.createBufferSource();
@@ -471,13 +503,14 @@ wormy.SoundEngine = function() {
       return this.createLoopHandle_(
         ctx,
         outGain,
-        0.24,
+        0.26,
+        level,
         [noise, lfo, sub],
         [noise, filter, lfo, lfoGain, sub, subGain, outGain]
       );
     },
 
-    createFreezeLoop_: function(ctx) {
+    createFreezeLoop_: function(ctx, level) {
       // Shimmering suspended crystalline stasis hum.
       var now = ctx.currentTime;
       var osc1 = ctx.createOscillator();
@@ -516,7 +549,8 @@ wormy.SoundEngine = function() {
       return this.createLoopHandle_(
         ctx,
         outGain,
-        0.1,
+        0.12,
+        level,
         [osc1, osc2, lfo],
         [osc1, osc2, osc2Gain, lfo, lfoGain, tremoloGain, outGain]
       );

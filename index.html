@@ -238,6 +238,21 @@
     </div>
   </div>
 </div>
+<div id="voice-volume-popover" class="voice-volume-popover" hidden>
+  <div class="voice-popover-header">
+    <span id="voice-popover-name" class="voice-popover-name"></span>
+    <span id="voice-popover-status" class="voice-popover-status"></span>
+  </div>
+  <label id="voice-popover-slider-row" class="voice-popover-slider-row">
+    <span id="voice-popover-slider-label">Volume:</span>
+    <input type="range" id="voice-popover-volume" min="0" max="2" step="0.05" value="1">
+    <span id="voice-popover-volume-value" class="setting-value">100%</span>
+  </label>
+  <div class="voice-popover-actions">
+    <button id="voice-popover-mute-btn" type="button">Mute</button>
+    <button id="voice-popover-settings-btn" type="button" hidden>Voice settings</button>
+  </div>
+</div>
 <div id="templates">
   <table>
     <tr id="gameItem" class="game">
@@ -249,12 +264,12 @@
       <td><button class="join">Join</button></td>
     </tr>
     <tr id="player" class="player">
-      <td><span class="name"></span><span class="voice-indicator"></span></td>
+      <td class="player-name-cell"><button type="button" class="voice-indicator off" title="Voice off" aria-label="Voice volume"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="speaker-body" d="M2 6h2.6L8 3v10L4.6 10H2z"/><path class="speaker-wave-1" d="M10.2 5.6a3.2 3.2 0 0 1 0 4.8" fill="none" stroke-width="1.5" stroke-linecap="round"/><path class="speaker-wave-2" d="M12.2 3.6a6 6 0 0 1 0 8.8" fill="none" stroke-width="1.5" stroke-linecap="round"/><line class="speaker-slash" x1="2" y1="14" x2="14" y2="2" stroke-width="1.7" stroke-linecap="round"/></svg></button><span class="name"></span></td>
       <td><span class="ping"></span></td>
       <td class="fill progress"><div><div class="bar"></div><div class="energy-bar"></div></div></td>
     </tr>
     <tr id="waitingPlayer" class="player waiting">
-      <td><span class="name"></span><span class="voice-indicator"></span></td>
+      <td class="player-name-cell"><button type="button" class="voice-indicator off" title="Voice off" aria-label="Voice volume"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path class="speaker-body" d="M2 6h2.6L8 3v10L4.6 10H2z"/><path class="speaker-wave-1" d="M10.2 5.6a3.2 3.2 0 0 1 0 4.8" fill="none" stroke-width="1.5" stroke-linecap="round"/><path class="speaker-wave-2" d="M12.2 3.6a6 6 0 0 1 0 8.8" fill="none" stroke-width="1.5" stroke-linecap="round"/><line class="speaker-slash" x1="2" y1="14" x2="14" y2="2" stroke-width="1.7" stroke-linecap="round"/></svg></button><span class="name"></span></td>
       <td><span class="ping"></span></td>
       <td class="fill waiting-status"><span class="status-text"></span></td>
     </tr>

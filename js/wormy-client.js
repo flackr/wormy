@@ -31,6 +31,8 @@ wormy.Client = function() {
     voiceMode: 'off',
     vadThreshold: 0.02,
     voiceMuted: false,
+    voiceMasterVolume: 1.0,
+    peerAudio: {},
   };
 
   function loadSettings() {
@@ -40,6 +42,8 @@ wormy.Client = function() {
       voiceMode: DEFAULT_SETTINGS.voiceMode,
       vadThreshold: DEFAULT_SETTINGS.vadThreshold,
       voiceMuted: DEFAULT_SETTINGS.voiceMuted,
+      voiceMasterVolume: DEFAULT_SETTINGS.voiceMasterVolume,
+      peerAudio: {},
     };
     try {
       if (typeof window.localStorage === 'undefined') return settings;
@@ -64,6 +68,24 @@ wormy.Client = function() {
       }
       if (typeof parsed.voiceMuted === 'boolean') {
         settings.voiceMuted = parsed.voiceMuted;
+      }
+      if (typeof parsed.voiceMasterVolume === 'number' && isFinite(parsed.voiceMasterVolume)) {
+        settings.voiceMasterVolume = Math.max(0, Math.min(2, parsed.voiceMasterVolume));
+      }
+      if (parsed.peerAudio && typeof parsed.peerAudio === 'object') {
+        for (var uid in parsed.peerAudio) {
+          if (!Object.prototype.hasOwnProperty.call(parsed.peerAudio, uid)) continue;
+          var entry = parsed.peerAudio[uid];
+          if (!entry || typeof entry !== 'object') continue;
+          var vol =
+            typeof entry.volume === 'number' && isFinite(entry.volume)
+              ? Math.max(0, Math.min(2, entry.volume))
+              : 1.0;
+          settings.peerAudio[uid] = {
+            volume: vol,
+            muted: Boolean(entry.muted),
+          };
+        }
       }
     } catch (e) {
       // Ignore localStorage / JSON parse errors.
@@ -286,6 +308,9 @@ wormy.Client = function() {
     this.voiceConnectSeq_ = 0;
     this.voiceAudioUnlocked_ = false;
     this.voicePeersByUserId_ = {};
+    this.appliedPeerAudioClientIds_ = {};
+    this.voicePopoverUid_ = null;
+    this.voicePopoverName_ = '';
     this.lobbySettingsOnly_ = false;
     this.flags = {
       retro: false,
@@ -530,7 +555,313 @@ wormy.Client = function() {
         pttBtn.addEventListener('pointercancel', releasePtt);
       }
 
+      this.initializeVoicePopover_();
       this.updateSettingsUi_();
+    },
+
+    initializeVoicePopover_: function() {
+      var self = this;
+      var playersEl = $('players');
+      if (playersEl) {
+        playersEl.addEventListener('touchstart', function(e) {
+          if (e.target && e.target.closest && e.target.closest('.voice-indicator')) {
+            e.stopPropagation();
+          }
+        });
+        playersEl.addEventListener('click', function(e) {
+          var btn = e.target && e.target.closest ? e.target.closest('.voice-indicator') : null;
+          if (!btn) return;
+          e.stopPropagation();
+          var row = btn.closest('.player');
+          if (!row) return;
+          var uid = row.getAttribute('data-user-id');
+          if (!uid) return;
+          var nameEl = row.getElementsByClassName('name')[0];
+          var name = nameEl ? nameEl.textContent : 'Player';
+          if (self.voicePopoverUid_ === uid) {
+            self.hideVoiceVolumePopover_();
+          } else {
+            self.openVoiceVolumePopover_(btn, uid, name);
+          }
+        });
+      }
+
+      var popover = $('voice-volume-popover');
+      if (popover) {
+        popover.addEventListener('click', function(e) {
+          e.stopPropagation();
+        });
+        popover.addEventListener('touchstart', function(e) {
+          e.stopPropagation();
+        });
+      }
+
+      document.addEventListener('click', function() {
+        if (self.voicePopoverUid_ !== null) {
+          self.hideVoiceVolumePopover_();
+        }
+      });
+
+      var volInput = $('voice-popover-volume');
+      if (volInput) {
+        volInput.addEventListener('input', function() {
+          var uid = self.voicePopoverUid_;
+          if (!uid) return;
+          var val = parseFloat(volInput.value);
+          if (!isFinite(val)) val = 1.0;
+          val = Math.max(0, Math.min(2, val));
+          var room = self.activeRoom_;
+          var isLocal = Boolean(room && String(room.userId) === uid);
+          if (isLocal) {
+            self.settings_.voiceMasterVolume = val;
+            saveSettings(self.settings_);
+            if (room && room.voice && room.voice.connected) {
+              room.voice.setMasterVolume(val);
+            }
+          } else {
+            self.setPeerAudioByUserId_(uid, { volume: val, muted: val === 0 });
+          }
+          self.refreshVoiceVolumePopover_();
+          self.updateVoiceIndicators_();
+        });
+      }
+
+      var muteBtn = $('voice-popover-mute-btn');
+      if (muteBtn) {
+        muteBtn.addEventListener('click', function(e) {
+          e.stopPropagation();
+          var uid = self.voicePopoverUid_;
+          if (!uid) return;
+          var room = self.activeRoom_;
+          var isLocal = Boolean(room && String(room.userId) === uid);
+          if (isLocal) {
+            if (room && room.voice && room.voice.connected && !self.voiceReceiveOnly_) {
+              var nextMuted = !room.voice.muted;
+              self.settings_.voiceMuted = nextMuted;
+              saveSettings(self.settings_);
+              room.voice.setMuted(nextMuted);
+              self.updateVoiceUi_();
+            }
+          } else {
+            var current = self.getEffectivePeerAudio_(uid);
+            var nextPeerMuted = !current.muted;
+            var nextVol = !nextPeerMuted && current.volume <= 0 ? 1.0 : current.volume;
+            self.setPeerAudioByUserId_(uid, { volume: nextVol, muted: nextPeerMuted });
+          }
+          self.refreshVoiceVolumePopover_();
+          self.updateVoiceIndicators_();
+        });
+      }
+
+      var settingsBtn = $('voice-popover-settings-btn');
+      if (settingsBtn) {
+        settingsBtn.addEventListener('click', function(e) {
+          e.stopPropagation();
+          self.hideVoiceVolumePopover_();
+          self.openSettingsDialog_();
+        });
+      }
+    },
+
+    getPeerClientIdsByUserId_: function(uid) {
+      var ids = [];
+      var seen = {};
+      var peer = this.voicePeersByUserId_[uid];
+      if (peer && Array.isArray(peer.clientIds)) {
+        for (var i = 0; i < peer.clientIds.length; i++) {
+          if (!seen[peer.clientIds[i]]) {
+            seen[peer.clientIds[i]] = true;
+            ids.push(peer.clientIds[i]);
+          }
+        }
+      }
+      var room = this.activeRoom_;
+      if (room && typeof room.getPeers === 'function') {
+        var roomPeers = room.getPeers();
+        for (var j = 0; j < roomPeers.length; j++) {
+          if (String(roomPeers[j].userId) === uid && !seen[roomPeers[j].clientId]) {
+            seen[roomPeers[j].clientId] = true;
+            ids.push(roomPeers[j].clientId);
+          }
+        }
+      }
+      return ids;
+    },
+
+    getEffectivePeerAudio_: function(uid) {
+      var saved = this.settings_.peerAudio[uid];
+      var peer = this.voicePeersByUserId_[uid];
+      var volume =
+        peer && typeof peer.volume === 'number'
+          ? peer.volume
+          : saved && typeof saved.volume === 'number'
+          ? saved.volume
+          : 1.0;
+      var muted =
+        peer && typeof peer.localMuted === 'boolean'
+          ? peer.localMuted
+          : Boolean(saved && saved.muted);
+      return { volume: volume, muted: muted };
+    },
+
+    setPeerAudioByUserId_: function(uid, patch) {
+      var current = this.getEffectivePeerAudio_(uid);
+      var next = {
+        volume:
+          patch.volume !== undefined
+            ? Math.max(0, Math.min(2, patch.volume))
+            : current.volume,
+        muted: patch.muted !== undefined ? Boolean(patch.muted) : current.muted,
+      };
+      this.settings_.peerAudio[uid] = next;
+      saveSettings(this.settings_);
+      if (this.voicePeersByUserId_[uid]) {
+        this.voicePeersByUserId_[uid].volume = next.volume;
+        this.voicePeersByUserId_[uid].localMuted = next.muted;
+      }
+      var room = this.activeRoom_;
+      if (room && room.voice && typeof room.voice.setPeerAudio === 'function') {
+        var clientIds = this.getPeerClientIdsByUserId_(uid);
+        for (var i = 0; i < clientIds.length; i++) {
+          room.voice.setPeerAudio(clientIds[i], {
+            volume: next.volume,
+            muted: next.muted,
+          });
+          this.appliedPeerAudioClientIds_[clientIds[i]] = true;
+        }
+      }
+    },
+
+    applyAllSavedPeerAudio_: function() {
+      var room = this.activeRoom_;
+      if (!room || !room.voice || typeof room.voice.setPeerAudio !== 'function') return;
+      for (var uid in this.voicePeersByUserId_) {
+        if (!Object.prototype.hasOwnProperty.call(this.voicePeersByUserId_, uid)) continue;
+        var saved = this.settings_.peerAudio[uid];
+        if (!saved) continue;
+        var cids = this.voicePeersByUserId_[uid].clientIds || [];
+        for (var i = 0; i < cids.length; i++) {
+          room.voice.setPeerAudio(cids[i], {
+            volume: saved.volume,
+            muted: saved.muted,
+          });
+          this.appliedPeerAudioClientIds_[cids[i]] = true;
+        }
+      }
+    },
+
+    openVoiceVolumePopover_: function(anchorEl, uid, name) {
+      var popover = $('voice-volume-popover');
+      if (!popover) return;
+      this.voicePopoverUid_ = uid;
+      this.voicePopoverName_ = name || 'Player';
+      this.refreshVoiceVolumePopover_();
+      popover.removeAttribute('hidden');
+
+      var rect = anchorEl.getBoundingClientRect();
+      var popRect = popover.getBoundingClientRect();
+      var left = Math.max(
+        8,
+        Math.min(window.innerWidth - popRect.width - 8, rect.left)
+      );
+      var bottom = window.innerHeight - rect.top + 6;
+      if (rect.top - popRect.height - 6 < 8) {
+        popover.style.bottom = '';
+        popover.style.top = Math.min(window.innerHeight - popRect.height - 8, rect.bottom + 6) + 'px';
+      } else {
+        popover.style.top = '';
+        popover.style.bottom = bottom + 'px';
+      }
+      popover.style.left = left + 'px';
+    },
+
+    refreshVoiceVolumePopover_: function() {
+      var popover = $('voice-volume-popover');
+      if (!popover || !this.voicePopoverUid_) return;
+      var uid = this.voicePopoverUid_;
+      var room = this.activeRoom_;
+      var voice = room && room.voice ? room.voice : null;
+      var isLocal = Boolean(room && String(room.userId) === uid);
+
+      var nameEl = $('voice-popover-name');
+      var statusEl = $('voice-popover-status');
+      var labelEl = $('voice-popover-slider-label');
+      var volInput = $('voice-popover-volume');
+      var volVal = $('voice-popover-volume-value');
+      var muteBtn = $('voice-popover-mute-btn');
+      var settingsBtn = $('voice-popover-settings-btn');
+
+      if (nameEl) {
+        nameEl.textContent = this.voicePopoverName_;
+      }
+
+      if (isLocal) {
+        var connected = Boolean(voice && voice.connected);
+        if (labelEl) labelEl.textContent = 'Voice vol:';
+        var masterVol = connected ? voice.masterVolume : this.settings_.voiceMasterVolume;
+        if (volInput && document.activeElement !== volInput) {
+          volInput.value = String(masterVol);
+        }
+        if (volVal) volVal.textContent = Math.round(masterVol * 100) + '%';
+        if (statusEl) {
+          if (!connected) statusEl.textContent = 'Voice off';
+          else if (this.voiceReceiveOnly_) statusEl.textContent = 'Listen only';
+          else if (voice.muted) statusEl.textContent = 'Mic muted';
+          else if (voice.isSpeaking) statusEl.textContent = 'Speaking';
+          else statusEl.textContent = 'Connected';
+        }
+        if (muteBtn) {
+          if (connected && !this.voiceReceiveOnly_) {
+            muteBtn.removeAttribute('hidden');
+            muteBtn.textContent = voice.muted ? 'Unmute mic' : 'Mute mic';
+            if (voice.muted) muteBtn.classList.add('voice-muted');
+            else muteBtn.classList.remove('voice-muted');
+          } else {
+            muteBtn.setAttribute('hidden', true);
+          }
+        }
+        if (settingsBtn) {
+          settingsBtn.removeAttribute('hidden');
+        }
+      } else {
+        var peer = this.voicePeersByUserId_[uid];
+        var eff = this.getEffectivePeerAudio_(uid);
+        if (labelEl) labelEl.textContent = 'Volume:';
+        if (volInput && document.activeElement !== volInput) {
+          volInput.value = String(eff.volume);
+        }
+        if (volVal) volVal.textContent = Math.round(eff.volume * 100) + '%';
+        if (statusEl) {
+          if (!peer || !peer.voiceJoined) statusEl.textContent = 'Voice off';
+          else if (eff.muted || eff.volume <= 0) statusEl.textContent = 'Muted by you';
+          else if (peer.speaking) statusEl.textContent = 'Speaking';
+          else if (peer.remoteMuted) statusEl.textContent = 'Muted';
+          else statusEl.textContent = 'In voice';
+        }
+        if (muteBtn) {
+          muteBtn.removeAttribute('hidden');
+          var isMuted = eff.muted || eff.volume <= 0;
+          muteBtn.textContent = isMuted ? 'Unmute' : 'Mute';
+          if (isMuted) muteBtn.classList.add('voice-muted');
+          else muteBtn.classList.remove('voice-muted');
+        }
+        if (settingsBtn) {
+          if (!voice || !voice.connected) {
+            settingsBtn.removeAttribute('hidden');
+          } else {
+            settingsBtn.setAttribute('hidden', true);
+          }
+        }
+      }
+    },
+
+    hideVoiceVolumePopover_: function() {
+      this.voicePopoverUid_ = null;
+      this.voicePopoverName_ = '';
+      var popover = $('voice-volume-popover');
+      if (popover) {
+        popover.setAttribute('hidden', true);
+      }
     },
 
     updateVadDisplay_: function() {
@@ -723,11 +1054,15 @@ wormy.Client = function() {
       this.updateVoiceUi_();
       try {
         if (wantReceiveOnly) {
-          await room.voice.connect({ receiveOnly: true });
+          await room.voice.connect({
+            receiveOnly: true,
+            masterVolume: this.settings_.voiceMasterVolume,
+          });
         } else {
           await room.voice.connect({
             mode: mode,
             muted: Boolean(this.settings_.voiceMuted),
+            masterVolume: this.settings_.voiceMasterVolume,
             vadThreshold: this.settings_.vadThreshold,
             vadHoldMs: 300,
           });
@@ -737,9 +1072,11 @@ wormy.Client = function() {
         }
         this.voiceReceiveOnly_ = wantReceiveOnly;
         this.voiceAudioUnlocked_ = false;
+        this.applyAllSavedPeerAudio_();
         this.setVoiceStatusMessage_('', false);
         this.updateVoiceUi_();
         this.updateVoiceIndicators_();
+        this.refreshVoiceVolumePopover_();
       } catch (err) {
         if (seq !== this.voiceConnectSeq_) return;
         this.voiceReceiveOnly_ = false;
@@ -754,24 +1091,53 @@ wormy.Client = function() {
 
     handleVoiceParticipants_: function(peers) {
       var byUid = {};
+      var room = this.activeRoom_;
       if (Array.isArray(peers)) {
         for (var i = 0; i < peers.length; i++) {
           var p = peers[i];
           if (p && p.userId !== undefined && p.userId !== null) {
             var key = String(p.userId);
+            if (
+              p.clientId &&
+              this.settings_.peerAudio[key] &&
+              !this.appliedPeerAudioClientIds_[p.clientId] &&
+              room &&
+              room.voice &&
+              typeof room.voice.setPeerAudio === 'function'
+            ) {
+              var saved = this.settings_.peerAudio[key];
+              this.appliedPeerAudioClientIds_[p.clientId] = true;
+              room.voice.setPeerAudio(p.clientId, {
+                volume: saved.volume,
+                muted: saved.muted,
+              });
+            }
             var existing = byUid[key];
-            if (!existing || p.speaking || (!existing.voiceJoined && p.voiceJoined)) {
+            if (!existing) {
               byUid[key] = {
                 voiceJoined: Boolean(p.voiceJoined),
                 speaking: Boolean(p.speaking),
-                muted: Boolean(p.remoteMuted),
+                remoteMuted: Boolean(p.remoteMuted),
+                localMuted: Boolean(p.muted),
+                volume: typeof p.volume === 'number' ? p.volume : 1.0,
+                clientIds: p.clientId ? [p.clientId] : [],
               };
+            } else {
+              if (p.clientId && existing.clientIds.indexOf(p.clientId) === -1) {
+                existing.clientIds.push(p.clientId);
+              }
+              if (p.voiceJoined) existing.voiceJoined = true;
+              if (p.speaking) existing.speaking = true;
+              if (p.voiceJoined && !p.remoteMuted) existing.remoteMuted = false;
+              if (typeof p.volume === 'number') existing.volume = p.volume;
+              existing.localMuted = Boolean(p.muted);
             }
           }
         }
       }
       this.voicePeersByUserId_ = byUid;
       this.updateVoiceIndicators_();
+      this.refreshVoiceVolumePopover_();
     },
 
     updateVoiceIndicators_: function() {
@@ -785,28 +1151,49 @@ wormy.Client = function() {
         var indicator = rows[i].getElementsByClassName('voice-indicator')[0];
         if (!indicator) continue;
         var uid = rows[i].getAttribute('data-user-id');
-        var state = null;
-        if (uid && localUid && uid === localUid && voice && voice.connected) {
-          state = {
-            voiceJoined: true,
-            speaking: Boolean(voice.isSpeaking),
-            muted: Boolean(voice.muted || this.voiceReceiveOnly_),
-          };
-        } else if (uid && this.voicePeersByUserId_[uid]) {
-          state = this.voicePeersByUserId_[uid];
+        var stateClass = 'off';
+        var title = 'Voice off — click for voice controls';
+        if (uid && localUid && uid === localUid) {
+          if (!voice || !voice.connected) {
+            stateClass = 'off';
+            title = 'Voice off — click for voice controls';
+          } else if (voice.isSpeaking) {
+            stateClass = 'speaking';
+            title = 'Speaking — click for voice controls';
+          } else if (voice.muted || this.voiceReceiveOnly_) {
+            stateClass = 'muted';
+            title = voice.muted
+              ? 'Mic muted — click for voice controls'
+              : 'Listen only — click for voice controls';
+          } else {
+            stateClass = 'joined';
+            title = 'In voice — click for voice controls';
+          }
+        } else if (uid) {
+          var peer = this.voicePeersByUserId_[uid];
+          var eff = this.getEffectivePeerAudio_(uid);
+          if (!peer || !peer.voiceJoined) {
+            stateClass = 'off';
+            title = 'Voice off — click to adjust volume';
+          } else if (eff.muted || eff.volume <= 0) {
+            stateClass = 'muted';
+            title = 'Muted by you — click to adjust volume';
+          } else if (peer.speaking) {
+            stateClass = 'speaking';
+            title = 'Speaking — click to adjust volume';
+          } else if (peer.remoteMuted) {
+            stateClass = 'muted';
+            title = 'Muted — click to adjust volume';
+          } else {
+            stateClass = 'joined';
+            title = 'In voice — click to adjust volume';
+          }
         }
-        indicator.className = 'voice-indicator';
-        if (!state || !state.voiceJoined) {
-          indicator.textContent = '';
-        } else if (state.speaking) {
-          indicator.textContent = '[mic]';
-          indicator.classList.add('speaking');
-        } else if (state.muted) {
-          indicator.textContent = '[muted]';
-          indicator.classList.add('muted');
-        } else {
-          indicator.textContent = '[voice]';
-          indicator.classList.add('joined');
+        var key = stateClass + '|' + title;
+        if (indicator.getAttribute('data-voice-state') !== key) {
+          indicator.setAttribute('data-voice-state', key);
+          indicator.className = 'voice-indicator ' + stateClass;
+          indicator.title = title;
         }
       }
     },
@@ -844,6 +1231,7 @@ wormy.Client = function() {
     },
 
     openSettingsDialog_: function() {
+      this.hideVoiceVolumePopover_();
       var lobbyEl = $('lobby');
       if (!lobbyEl) return;
       this.initializeDialog(lobbyEl);
@@ -907,17 +1295,23 @@ wormy.Client = function() {
           var curr = this.state_.p[i];
           if (!prev || !curr) continue;
           if (prev.s === 0 && curr.s === 0) {
-            var vol = localWormSet[i] ? 1.0 : 0.35;
+            var vol = localWormSet[i] ? 1.0 : 0.7;
             if (curr.l > prev.l) {
               var pickedNewPower = curr.p > 0 && curr.p !== prev.p;
               this.soundEngine_.playEat(pickedNewPower, vol);
             }
-            if (
-              (curr.p === 1 || curr.p === 2 || curr.p === 4) &&
-              curr.f === 1 &&
-              !(prev.p === curr.p && prev.f === 1)
-            ) {
-              this.soundEngine_.playPowerActivate(curr.p, vol);
+            if (curr.p === 1 || curr.p === 2 || curr.p === 4) {
+              var becameActive = curr.f === 1 && !(prev.p === curr.p && prev.f === 1);
+              var briefActivation =
+                !becameActive &&
+                prev.p === curr.p &&
+                prev.f === 0 &&
+                curr.f === 0 &&
+                this.powers[curr.p] &&
+                prev.e - curr.e >= this.powers[curr.p].activation - 0.05;
+              if (becameActive || briefActivation) {
+                this.soundEngine_.playPowerActivate(curr.p, vol);
+              }
             }
             if (curr.p === 3 && prev.p === 3 && prev.e - curr.e > 0.5) {
               this.soundEngine_.playPowerActivate(3, vol);
@@ -926,17 +1320,18 @@ wormy.Client = function() {
         }
       }
 
-      var activeOngoing = { 1: false, 2: false, 4: false };
-      for (var l = 0; l < this.localPlayers_.length; l++) {
-        var wIdx = this.localPlayers_[l].w;
-        if (wIdx >= 0 && this.state_.p[wIdx]) {
-          var lw = this.state_.p[wIdx];
-          if (
-            lw.s === 0 &&
-            lw.f === 1 &&
-            (lw.p === 1 || lw.p === 2 || lw.p === 4)
-          ) {
-            activeOngoing[lw.p] = true;
+      var activeOngoing = { 1: 0, 2: 0, 4: 0 };
+      for (var wIdx = 0; wIdx < this.state_.p.length; wIdx++) {
+        var w = this.state_.p[wIdx];
+        if (
+          w &&
+          w.s === 0 &&
+          w.f === 1 &&
+          (w.p === 1 || w.p === 2 || w.p === 4)
+        ) {
+          var level = localWormSet[wIdx] ? 1.0 : 0.65;
+          if (level > activeOngoing[w.p]) {
+            activeOngoing[w.p] = level;
           }
         }
       }
@@ -1219,6 +1614,8 @@ wormy.Client = function() {
       this.voiceConnectSeq_++;
       this.voiceReceiveOnly_ = false;
       this.voicePeersByUserId_ = {};
+      this.appliedPeerAudioClientIds_ = {};
+      this.hideVoiceVolumePopover_();
       this.teardownTransport_();
       for (var i = 0; i < this.roomUnsubs_.length; i++) {
         this.roomUnsubs_[i]();
@@ -1648,6 +2045,10 @@ wormy.Client = function() {
       }
       if (this.dialog)
         return;
+      if (e.keyCode == 27 && this.voicePopoverUid_ !== null) {
+        this.hideVoiceVolumePopover_();
+        return;
+      }
       document.body.classList.remove('touch');
       if (e.keyCode == 82) {
         this.flags.retro = !this.flags.retro;
@@ -2110,6 +2511,7 @@ wormy.Client = function() {
             room.voice.on('statechange', function() {
               self.updateVoiceUi_();
               self.updateVoiceIndicators_();
+              self.refreshVoiceVolumePopover_();
             }),
             room.voice.on('participants', function(peers) {
               self.handleVoiceParticipants_(peers);
@@ -2118,6 +2520,9 @@ wormy.Client = function() {
               self.updateVoiceMeter_(rms, speaking);
             })
           );
+          if (typeof room.voice.getParticipants === 'function') {
+            this.handleVoiceParticipants_(room.voice.getParticipants());
+          }
         }
 
         setRoomCodeInUrl(room.room.code || null);
