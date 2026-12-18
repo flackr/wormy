@@ -228,7 +228,7 @@ wormy.Client = function() {
     };
     this.localPlayers_ = [];
     for (var i = 0; i < controls.length; i++)
-      this.localPlayers_.push({w:-1,queue:0});
+      this.localPlayers_.push({w:-1, lastTurnFrame:-1, lastTurnDir:-1});
     this.panel = $('gameinfo');
 
     this.initialize();
@@ -805,6 +805,9 @@ wormy.Client = function() {
         this.dialog.setAttribute('hidden', true);
         this.dialog = null;
       }
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+      }
     },
 
     step: function() {
@@ -828,6 +831,9 @@ wormy.Client = function() {
 
     // Dispatches a command and acts on it on this frame.
     dispatchImmediateCommand: function(cmd, offset) {
+      if (this.started) {
+        this.step();
+      }
       var evt = {f:this.frame + (offset ? offset : 0), d:cmd};
       this.socket.emit('i', evt);
       this.addEvent(evt);
@@ -848,44 +854,91 @@ wormy.Client = function() {
           {t:'m', p:this.localPlayers_[player].w, d:newdir}, offset);
     },
 
+    resetTurnQueue_: function(localNo) {
+      if (this.localPlayers_[localNo]) {
+        this.localPlayers_[localNo].lastTurnFrame = -1;
+        this.localPlayers_[localNo].lastTurnDir = -1;
+      }
+    },
+
     // Called when a worm is created or reclaimed, you take control immediately.
     takeControl: function(playerNo, localNo) {
       this.localPlayers_[localNo].w = playerNo;
-      this.localPlayers_[localNo].queue = 0;
-      this.localPlayers_[localNo].d = -1;
+      this.resetTurnQueue_(localNo);
       this.syncConnectedPlayers_();
     },
 
     resetWorm_: function(worm) {
       // Only reset if the worm is dead and has no tail.
-      if (!this.state_.p[worm] || (this.state_.p[worm].s == 1 && this.state_.p[worm].t.length == 0))
+      if (!this.state_.p[worm] || (this.state_.p[worm].s == 1 && this.state_.p[worm].t.length == 0)) {
+        for (var i = 0; i < this.localPlayers_.length; i++) {
+          if (this.localPlayers_[i].w == worm) {
+            this.resetTurnQueue_(i);
+          }
+        }
         this.dispatchDelayedCommand({t: 'r', p: worm});
+      }
     },
 
     handleDirection: function(i, j) {
-      if (this.localPlayers_[i].w < 0 ||
-          !this.state_.p[this.localPlayers_[i].w] ||
-          this.state_.p[this.localPlayers_[i].w].s != 0 ||
-          this.state_.p[this.localPlayers_[i].w].t.length == 0) {
+      if (this.started) {
+        this.step();
+      }
+      var lp = this.localPlayers_[i];
+      var worm = lp && lp.w >= 0 ? this.state_.p[lp.w] : null;
+      if (!worm || worm.s != 0 || worm.t.length == 0) {
         console.log('Not moving worm because worm not controlled');
         return;
       }
-      // If the user has already entered a direction and they are not using
-      // the freeze powerup then enqueue this direction for the next frame.
-      var playerMoveInterval = this.moveInterval;
-      if (this.state_.p[this.localPlayers_[i].w].p == 1 &&
-          this.state_.p[this.localPlayers_[i].w].f) {
-        playerMoveInterval--;
+
+      // Freeze powerup lets the worm pivot in place on the current frame.
+      if (worm.p == 4 && worm.f != 0) {
+        if (worm.t[0][3] === j) return;
+        if (worm.t.length > 1 && (j + 2) % 4 == worm.t[1][3]) return;
+        this.resetTurnQueue_(i);
+        this.changeDirection(i, j, 0);
+        return;
       }
-      if (Math.floor(this.localPlayers_[i].d / playerMoveInterval) ==
-          Math.floor(this.frame / playerMoveInterval) && (
-              this.state_.p[this.localPlayers_[i].w].p != 4 ||
-              this.state_.p[this.localPlayers_[i].w].f == 0)) {
-        this.changeDirection(i, j, (playerMoveInterval - (this.frame % playerMoveInterval)));
+
+      var playerMoveInterval = this.moveInterval;
+      if (worm.p == 1 && worm.f) {
+        playerMoveInterval = Math.max(1, playerMoveInterval - 1);
+      }
+
+      var currentStep = Math.floor(this.frame / playerMoveInterval);
+      var lastStep =
+        lp.lastTurnFrame >= 0
+          ? Math.floor(lp.lastTurnFrame / playerMoveInterval)
+          : -1;
+
+      if (lastStep < currentStep) {
+        // No turn scheduled yet for this movement step: validate against live heading.
+        var currentDir = worm.t[0][3];
+        if (j === currentDir) return;
+        if (worm.t.length > 1 && (j + 2) % 4 == worm.t[1][3]) return;
+        lp.lastTurnFrame = this.frame;
+        lp.lastTurnDir = j;
+        this.changeDirection(i, j, 0);
       } else {
-        this.localPlayers_[i].queue = 0;
-        this.localPlayers_[i].d = this.frame;
-        this.changeDirection(i, j);
+        // Queue consecutive turns on subsequent movement steps (up to 4 ahead,
+        // leaving a 2-frame safety margin under playAt for network/clock jitter).
+        var expectedDir = lp.lastTurnDir;
+        if (j === expectedDir) return;
+        if ((j + 2) % 4 == expectedDir) return;
+
+        var maxQueuedSteps = 4;
+        var nextStep = lastStep + 1;
+        var targetFrame = nextStep * playerMoveInterval;
+        var offset = targetFrame - this.frame;
+        if (
+          nextStep - currentStep > maxQueuedSteps ||
+          offset > this.playAt - 2
+        ) {
+          return;
+        }
+        lp.lastTurnFrame = targetFrame;
+        lp.lastTurnDir = j;
+        this.changeDirection(i, j, offset);
       }
     },
 
@@ -974,7 +1027,9 @@ wormy.Client = function() {
           if (this.localPlayers_[i].w >= 0) {
             for (var j = 0; j < controls[i].length; j++) {
               if (e.keyCode == controls[i][j]) {
+                e.preventDefault();
                 if (j < 4) {
+                  if (e.repeat) return;
                   this.handleDirection(i, j);
                   return;
                 } else if (j == 4) {
@@ -987,15 +1042,21 @@ wormy.Client = function() {
                 } else if (j == 5) { // Disconnect.
                   this.dispatchDelayedCommand({t: 'd', p: i});
                   this.localPlayers_[i].w = -1;
+                  this.resetTurnQueue_(i);
                 } else if (j >= 6) { // Use power.
                   if (e.repeat) return;
+                  var powerWorm = this.state_.p[this.localPlayers_[i].w];
+                  if (powerWorm && powerWorm.p == 3) {
+                    this.resetTurnQueue_(i);
+                  }
                   this.dispatchImmediateCommand({
                       t: 'p', p: this.localPlayers_[i].w,
-                      f: 1 - this.state_.p[this.localPlayers_[i].w].f});
+                      f: 1 - powerWorm.f});
                 }
               }
             }
           } else if (e.keyCode == controls[i][4]) {
+            e.preventDefault();
             this.socket.emit('start', [i, $('name'+i).value]);
           }    
         }
@@ -1538,6 +1599,9 @@ wormy.Client = function() {
           self.gameInterval = data.i;
         }
         self.reset(data.s);
+        for (var l = 0; l < self.localPlayers_.length; l++) {
+          self.resetTurnQueue_(l);
+        }
         self.layout();
         self.resetPlayers(data.p);
         self.updateRoomStatusBar_();
