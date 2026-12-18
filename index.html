@@ -10,6 +10,7 @@
 <script src="https://lobby.serializer.ca/lobby.min.js"></script>
 <script type="text/javascript" src="js/wormy-levels.js"></script>
 <script type="text/javascript" src="js/wormy-common.js"></script>
+<script type="text/javascript" src="js/wormy-sound.js"></script>
 <script type="text/javascript" src="js/wormy-server.js"></script>
 <script type="text/javascript" src="js/wormy-client.js"></script>
 <script type="text/javascript" src="js/main.js"></script>
@@ -44,8 +45,9 @@
         <button id="logout-btn" type="button">Log out</button>
       </div>
       <div class="tabs">
-        <div>Game list</div>
+        <div id="game-list-tab">Game list</div>
         <div id="create-game-tab">Create game</div>
+        <div id="settings-tab">Settings</div>
       </div>
       <div>
         <div class="lobby-toolbar">
@@ -71,6 +73,48 @@
         </label>
         <div>
           <button id="create-game" type="button">Create P2P Game</button>
+        </div>
+      </div>
+      <div class="settings-panel">
+        <div id="settings-ingame-header" class="settings-ingame-header" hidden>
+          <h2>Settings</h2>
+          <button id="close-settings-btn" type="button">Close</button>
+        </div>
+        <label class="setting-checkbox">
+          <input type="checkbox" id="setting-grid-lines">
+          <span>Show grid lines over map tiles</span>
+        </label>
+        <label class="setting-checkbox">
+          <input type="checkbox" id="setting-sounds" checked>
+          <span>Enable sound effects</span>
+        </label>
+        <div class="settings-section">
+          <label class="setting-row">
+            <span>Voice chat:</span>
+            <select id="setting-voice-mode">
+              <option value="off">Off</option>
+              <option value="listen">Listen only</option>
+              <option value="voice-activity">Voice activation</option>
+              <option value="push-to-talk">Push-to-talk (Space)</option>
+              <option value="open">Open mic</option>
+            </select>
+          </label>
+          <div id="setting-vad-row" class="setting-subrow" hidden>
+            <label class="setting-row">
+              <span>Activation threshold:</span>
+              <input type="range" id="setting-vad-threshold" min="0.005" max="0.2" step="0.005" value="0.02">
+              <span id="setting-vad-threshold-value" class="setting-value">0.020</span>
+            </label>
+            <div class="voice-meter-row">
+              <span>Mic level:</span>
+              <div class="voice-meter">
+                <div id="voice-level-fill" class="voice-meter-fill"></div>
+                <div id="voice-threshold-marker" class="voice-threshold-marker"></div>
+              </div>
+              <span id="voice-speaking-label" class="voice-status-text"></span>
+            </div>
+          </div>
+          <div id="voice-status-message" class="voice-status-message"></div>
         </div>
       </div>
     </div>
@@ -181,6 +225,9 @@
           <span id="reconnecting-text">Reconnecting...</span>
         </span>
         <span class="room-status-actions">
+          <button id="voice-ptt-btn" type="button" hidden>Talk (Space)</button>
+          <button id="voice-mute-btn" type="button" hidden>Mute</button>
+          <button id="settings-btn" type="button">Settings</button>
           <button id="copy-invite-btn" type="button" hidden>Copy Invite</button>
           <button id="leave-game-btn" type="button">Leave</button>
         </span>
@@ -202,12 +249,12 @@
       <td><button class="join">Join</button></td>
     </tr>
     <tr id="player" class="player">
-      <td><span class="name"></span></td>
+      <td><span class="name"></span><span class="voice-indicator"></span></td>
       <td><span class="ping"></span></td>
       <td class="fill progress"><div><div class="bar"></div><div class="energy-bar"></div></div></td>
     </tr>
     <tr id="waitingPlayer" class="player waiting">
-      <td><span class="name"></span></td>
+      <td><span class="name"></span><span class="voice-indicator"></span></td>
       <td><span class="ping"></span></td>
       <td class="fill waiting-status"><span class="status-text"></span></td>
     </tr>

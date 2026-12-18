@@ -23,6 +23,62 @@ wormy.Client = function() {
       {'now': function() { return (new Date()).getTime(); }};
 
   var DEFAULT_LOBBY_SERVER_URL = 'https://lobby.serializer.ca';
+  var SETTINGS_STORAGE_KEY = 'wormy:settings';
+  var VALID_VOICE_MODES = ['off', 'listen', 'voice-activity', 'push-to-talk', 'open'];
+  var DEFAULT_SETTINGS = {
+    gridLines: false,
+    sounds: true,
+    voiceMode: 'off',
+    vadThreshold: 0.02,
+    voiceMuted: false,
+  };
+
+  function loadSettings() {
+    var settings = {
+      gridLines: DEFAULT_SETTINGS.gridLines,
+      sounds: DEFAULT_SETTINGS.sounds,
+      voiceMode: DEFAULT_SETTINGS.voiceMode,
+      vadThreshold: DEFAULT_SETTINGS.vadThreshold,
+      voiceMuted: DEFAULT_SETTINGS.voiceMuted,
+    };
+    try {
+      if (typeof window.localStorage === 'undefined') return settings;
+      var raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (!raw) return settings;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return settings;
+      if (typeof parsed.gridLines === 'boolean') {
+        settings.gridLines = parsed.gridLines;
+      }
+      if (typeof parsed.sounds === 'boolean') {
+        settings.sounds = parsed.sounds;
+      }
+      if (
+        typeof parsed.voiceMode === 'string' &&
+        VALID_VOICE_MODES.indexOf(parsed.voiceMode) !== -1
+      ) {
+        settings.voiceMode = parsed.voiceMode;
+      }
+      if (typeof parsed.vadThreshold === 'number' && isFinite(parsed.vadThreshold)) {
+        settings.vadThreshold = Math.max(0.005, Math.min(0.2, parsed.vadThreshold));
+      }
+      if (typeof parsed.voiceMuted === 'boolean') {
+        settings.voiceMuted = parsed.voiceMuted;
+      }
+    } catch (e) {
+      // Ignore localStorage / JSON parse errors.
+    }
+    return settings;
+  }
+
+  function saveSettings(settings) {
+    try {
+      if (typeof window.localStorage === 'undefined') return;
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    } catch (e) {
+      // Ignore storage quota or private mode errors.
+    }
+  }
 
   function getQueryParam(name) {
     try {
@@ -223,6 +279,14 @@ wormy.Client = function() {
     this.wasReconnecting_ = false;
     this.lastPublishedDescription_ = null;
     this.wormPlayers_ = {};
+    this.settings_ = loadSettings();
+    this.soundEngine_ = new wormy.SoundEngine({ enabled: this.settings_.sounds });
+    this.prevWormAudioState_ = null;
+    this.voiceReceiveOnly_ = false;
+    this.voiceConnectSeq_ = 0;
+    this.voiceAudioUnlocked_ = false;
+    this.voicePeersByUserId_ = {};
+    this.lobbySettingsOnly_ = false;
     this.flags = {
       retro: false,
     };
@@ -237,7 +301,10 @@ wormy.Client = function() {
     this.showDialog($('lobby'));
 
     window.addEventListener('resize', bind(this, this.layout));
+    window.addEventListener('blur', bind(this, this.handleWindowBlur_));
     document.addEventListener('keydown', bind(this, this.handleKeyDown_));
+    document.addEventListener('keyup', bind(this, this.handleKeyUp_));
+    document.addEventListener('pointerdown', bind(this, this.handleAudioUnlock_));
     var dpad = $('dpad');
     var dpadButtons = [
         dpad.querySelector('.up'),
@@ -344,9 +411,537 @@ wormy.Client = function() {
           }
         });
       }
+      if ($('room-status-bar')) {
+        $('room-status-bar').addEventListener('touchstart', function(e) {
+          e.stopPropagation();
+        });
+      }
 
       this.initializeDialog($('lobby'));
+      this.initializeSettings_();
       this.initializeLobby();
+    },
+
+    initializeSettings_: function() {
+      var self = this;
+      var gridEl = $('setting-grid-lines');
+      var soundsEl = $('setting-sounds');
+      var voiceModeEl = $('setting-voice-mode');
+      var vadEl = $('setting-vad-threshold');
+
+      if (gridEl) {
+        gridEl.checked = Boolean(this.settings_.gridLines);
+        gridEl.addEventListener('change', function() {
+          self.settings_.gridLines = Boolean(gridEl.checked);
+          saveSettings(self.settings_);
+          self.canvasState = null;
+          self.requestDraw();
+        });
+      }
+
+      if (soundsEl) {
+        soundsEl.checked = Boolean(this.settings_.sounds);
+        soundsEl.addEventListener('change', function() {
+          self.settings_.sounds = Boolean(soundsEl.checked);
+          saveSettings(self.settings_);
+          self.soundEngine_.setEnabled(self.settings_.sounds);
+        });
+      }
+
+      if (voiceModeEl) {
+        voiceModeEl.value = this.settings_.voiceMode;
+        voiceModeEl.addEventListener('change', function() {
+          var mode = voiceModeEl.value;
+          if (VALID_VOICE_MODES.indexOf(mode) === -1) mode = 'off';
+          self.settings_.voiceMode = mode;
+          saveSettings(self.settings_);
+          self.updateSettingsUi_();
+          void self.applyVoiceSettings_();
+        });
+      }
+
+      if (vadEl) {
+        vadEl.value = String(this.settings_.vadThreshold);
+        vadEl.addEventListener('input', function() {
+          var val = parseFloat(vadEl.value);
+          if (!isFinite(val)) val = DEFAULT_SETTINGS.vadThreshold;
+          val = Math.max(0.005, Math.min(0.2, val));
+          self.settings_.vadThreshold = val;
+          saveSettings(self.settings_);
+          self.updateVadDisplay_();
+          if (
+            self.activeRoom_ &&
+            self.activeRoom_.voice &&
+            self.activeRoom_.voice.connected &&
+            !self.voiceReceiveOnly_
+          ) {
+            self.activeRoom_.voice.setVadConfig({ threshold: val });
+          }
+        });
+      }
+
+      if ($('settings-btn')) {
+        $('settings-btn').addEventListener('click', function(e) {
+          e.stopPropagation();
+          if (self.dialog === $('lobby')) {
+            self.hideDialog();
+          } else {
+            self.openSettingsDialog_();
+          }
+        });
+      }
+
+      if ($('close-settings-btn')) {
+        $('close-settings-btn').addEventListener('click', function(e) {
+          e.stopPropagation();
+          self.hideDialog();
+        });
+      }
+
+      if ($('voice-mute-btn')) {
+        $('voice-mute-btn').addEventListener('click', function(e) {
+          e.stopPropagation();
+          var room = self.activeRoom_;
+          if (!room || !room.voice || !room.voice.connected || self.voiceReceiveOnly_) {
+            return;
+          }
+          var nextMuted = !room.voice.muted;
+          self.settings_.voiceMuted = nextMuted;
+          saveSettings(self.settings_);
+          room.voice.setMuted(nextMuted);
+          self.updateVoiceUi_();
+        });
+      }
+
+      var pttBtn = $('voice-ptt-btn');
+      if (pttBtn) {
+        var pressPtt = function(e) {
+          e.preventDefault();
+          e.stopPropagation();
+          self.setPushToTalkActive_(true);
+        };
+        var releasePtt = function(e) {
+          if (e) e.stopPropagation();
+          self.setPushToTalkActive_(false);
+        };
+        pttBtn.addEventListener('pointerdown', pressPtt);
+        pttBtn.addEventListener('pointerup', releasePtt);
+        pttBtn.addEventListener('pointerleave', releasePtt);
+        pttBtn.addEventListener('pointercancel', releasePtt);
+      }
+
+      this.updateSettingsUi_();
+    },
+
+    updateVadDisplay_: function() {
+      var val = this.settings_.vadThreshold;
+      var valEl = $('setting-vad-threshold-value');
+      if (valEl) {
+        valEl.textContent = val.toFixed(3);
+      }
+      var marker = $('voice-threshold-marker');
+      if (marker) {
+        var pct = Math.min(100, Math.max(0, (val / 0.25) * 100));
+        marker.style.left = pct + '%';
+      }
+    },
+
+    updateSettingsUi_: function() {
+      var vadRow = $('setting-vad-row');
+      if (vadRow) {
+        if (this.settings_.voiceMode === 'voice-activity') {
+          vadRow.removeAttribute('hidden');
+        } else {
+          vadRow.setAttribute('hidden', true);
+        }
+      }
+      this.updateVadDisplay_();
+      this.updateVoiceUi_();
+    },
+
+    setVoiceStatusMessage_: function(message, isError) {
+      var el = $('voice-status-message');
+      if (!el) return;
+      el.textContent = message || '';
+      if (isError) {
+        el.classList.add('error');
+      } else {
+        el.classList.remove('error');
+      }
+    },
+
+    updateVoiceMeter_: function(rms, speaking) {
+      var fill = $('voice-level-fill');
+      var label = $('voice-speaking-label');
+      if (fill) {
+        var pct = Math.min(100, Math.max(0, Math.round((rms / 0.25) * 100)));
+        fill.style.width = pct + '%';
+        if (speaking) {
+          fill.classList.add('speaking');
+        } else {
+          fill.classList.remove('speaking');
+        }
+      }
+      if (label) {
+        if (speaking) {
+          label.textContent = 'Transmitting';
+          label.classList.add('speaking');
+        } else if (
+          this.activeRoom_ &&
+          this.activeRoom_.voice &&
+          this.activeRoom_.voice.connected &&
+          !this.voiceReceiveOnly_
+        ) {
+          label.textContent = this.activeRoom_.voice.muted ? 'Muted' : 'Silent';
+          label.classList.remove('speaking');
+        } else {
+          label.textContent = '';
+          label.classList.remove('speaking');
+        }
+      }
+    },
+
+    updateVoiceUi_: function() {
+      var room = this.activeRoom_;
+      var voice = room && room.voice ? room.voice : null;
+      var connected = Boolean(voice && voice.connected);
+      var mode = this.settings_.voiceMode;
+
+      var muteBtn = $('voice-mute-btn');
+      if (muteBtn) {
+        if (connected && !this.voiceReceiveOnly_) {
+          muteBtn.removeAttribute('hidden');
+          muteBtn.textContent = voice.muted ? 'Unmute' : 'Mute';
+          if (voice.muted) {
+            muteBtn.classList.add('voice-muted');
+          } else {
+            muteBtn.classList.remove('voice-muted');
+          }
+        } else {
+          muteBtn.setAttribute('hidden', true);
+          muteBtn.classList.remove('voice-muted');
+        }
+      }
+
+      var pttBtn = $('voice-ptt-btn');
+      if (pttBtn) {
+        if (connected && !this.voiceReceiveOnly_ && voice.mode === 'push-to-talk') {
+          pttBtn.removeAttribute('hidden');
+          if (voice.pushToTalkActive) {
+            pttBtn.classList.add('voice-active-ptt');
+          } else {
+            pttBtn.classList.remove('voice-active-ptt');
+          }
+        } else {
+          pttBtn.setAttribute('hidden', true);
+          pttBtn.classList.remove('voice-active-ptt');
+        }
+      }
+
+      var statusEl = $('voice-status-message');
+      if (statusEl && !statusEl.classList.contains('error')) {
+        if (mode === 'off') {
+          this.setVoiceStatusMessage_('', false);
+        } else if (!room) {
+          this.setVoiceStatusMessage_(
+            'Voice chat will connect automatically when you join a room.',
+            false
+          );
+        } else if (!connected) {
+          this.setVoiceStatusMessage_('Connecting voice...', false);
+        } else if (this.voiceReceiveOnly_) {
+          this.setVoiceStatusMessage_('Connected (listen only).', false);
+        } else if (voice.muted) {
+          this.setVoiceStatusMessage_('Connected (microphone muted).', false);
+        } else if (mode === 'push-to-talk') {
+          this.setVoiceStatusMessage_(
+            'Connected — hold Space or the Talk button to transmit.',
+            false
+          );
+        } else if (mode === 'open') {
+          this.setVoiceStatusMessage_('Connected (open microphone).', false);
+        } else {
+          this.setVoiceStatusMessage_('Connected (voice activation).', false);
+        }
+      }
+    },
+
+    setPushToTalkActive_: function(active) {
+      var room = this.activeRoom_;
+      if (
+        !room ||
+        !room.voice ||
+        !room.voice.connected ||
+        this.voiceReceiveOnly_ ||
+        room.voice.mode !== 'push-to-talk'
+      ) {
+        return;
+      }
+      room.voice.setPushToTalkActive(Boolean(active));
+      this.updateVoiceUi_();
+    },
+
+    applyVoiceSettings_: async function() {
+      var seq = ++this.voiceConnectSeq_;
+      var room = this.activeRoom_;
+      var mode = this.settings_.voiceMode;
+      this.setVoiceStatusMessage_('', false);
+
+      if (!room || !room.voice) {
+        this.updateVoiceMeter_(0, false);
+        this.updateVoiceUi_();
+        return;
+      }
+
+      if (mode === 'off') {
+        if (room.voice.connected) {
+          room.voice.disconnect();
+        }
+        this.voiceReceiveOnly_ = false;
+        this.updateVoiceMeter_(0, false);
+        this.updateVoiceUi_();
+        this.updateVoiceIndicators_();
+        return;
+      }
+
+      var wantReceiveOnly = mode === 'listen';
+      if (room.voice.connected) {
+        if (this.voiceReceiveOnly_ === wantReceiveOnly) {
+          if (!wantReceiveOnly) {
+            room.voice.setMode(mode);
+            room.voice.setMuted(Boolean(this.settings_.voiceMuted));
+            room.voice.setVadConfig({ threshold: this.settings_.vadThreshold });
+          }
+          this.updateVoiceUi_();
+          this.updateVoiceIndicators_();
+          return;
+        }
+        room.voice.disconnect();
+        this.voiceReceiveOnly_ = false;
+      }
+
+      this.updateVoiceUi_();
+      try {
+        if (wantReceiveOnly) {
+          await room.voice.connect({ receiveOnly: true });
+        } else {
+          await room.voice.connect({
+            mode: mode,
+            muted: Boolean(this.settings_.voiceMuted),
+            vadThreshold: this.settings_.vadThreshold,
+            vadHoldMs: 300,
+          });
+        }
+        if (seq !== this.voiceConnectSeq_ || this.activeRoom_ !== room) {
+          return;
+        }
+        this.voiceReceiveOnly_ = wantReceiveOnly;
+        this.voiceAudioUnlocked_ = false;
+        this.setVoiceStatusMessage_('', false);
+        this.updateVoiceUi_();
+        this.updateVoiceIndicators_();
+      } catch (err) {
+        if (seq !== this.voiceConnectSeq_) return;
+        this.voiceReceiveOnly_ = false;
+        this.updateVoiceMeter_(0, false);
+        this.setVoiceStatusMessage_(
+          'Voice error: ' + (err && err.message ? err.message : String(err)),
+          true
+        );
+        this.updateVoiceUi_();
+      }
+    },
+
+    handleVoiceParticipants_: function(peers) {
+      var byUid = {};
+      if (Array.isArray(peers)) {
+        for (var i = 0; i < peers.length; i++) {
+          var p = peers[i];
+          if (p && p.userId !== undefined && p.userId !== null) {
+            var key = String(p.userId);
+            var existing = byUid[key];
+            if (!existing || p.speaking || (!existing.voiceJoined && p.voiceJoined)) {
+              byUid[key] = {
+                voiceJoined: Boolean(p.voiceJoined),
+                speaking: Boolean(p.speaking),
+                muted: Boolean(p.remoteMuted),
+              };
+            }
+          }
+        }
+      }
+      this.voicePeersByUserId_ = byUid;
+      this.updateVoiceIndicators_();
+    },
+
+    updateVoiceIndicators_: function() {
+      var playersEl = $('players');
+      if (!playersEl) return;
+      var room = this.activeRoom_;
+      var voice = room && room.voice ? room.voice : null;
+      var localUid = room ? String(room.userId) : null;
+      var rows = playersEl.getElementsByClassName('player');
+      for (var i = 0; i < rows.length; i++) {
+        var indicator = rows[i].getElementsByClassName('voice-indicator')[0];
+        if (!indicator) continue;
+        var uid = rows[i].getAttribute('data-user-id');
+        var state = null;
+        if (uid && localUid && uid === localUid && voice && voice.connected) {
+          state = {
+            voiceJoined: true,
+            speaking: Boolean(voice.isSpeaking),
+            muted: Boolean(voice.muted || this.voiceReceiveOnly_),
+          };
+        } else if (uid && this.voicePeersByUserId_[uid]) {
+          state = this.voicePeersByUserId_[uid];
+        }
+        indicator.className = 'voice-indicator';
+        if (!state || !state.voiceJoined) {
+          indicator.textContent = '';
+        } else if (state.speaking) {
+          indicator.textContent = '[mic]';
+          indicator.classList.add('speaking');
+        } else if (state.muted) {
+          indicator.textContent = '[muted]';
+          indicator.classList.add('muted');
+        } else {
+          indicator.textContent = '[voice]';
+          indicator.classList.add('joined');
+        }
+      }
+    },
+
+    setLobbySettingsMode_: function(settingsOnly) {
+      this.lobbySettingsOnly_ = Boolean(settingsOnly);
+      var lobbyEl = $('lobby');
+      if (!lobbyEl) return;
+      var userBar = lobbyEl.querySelector('.lobby-user-bar');
+      var tabs = lobbyEl.querySelector('.tabs');
+      var header = $('settings-ingame-header');
+      var authEl = $('lobby-auth');
+      var mainEl = $('lobby-main');
+      if (this.lobbySettingsOnly_) {
+        if (authEl) authEl.setAttribute('hidden', true);
+        if (mainEl) mainEl.removeAttribute('hidden');
+        if (userBar) userBar.setAttribute('hidden', true);
+        if (tabs) tabs.setAttribute('hidden', true);
+        if (header) header.removeAttribute('hidden');
+        if (typeof lobbyEl.setActiveTab === 'function') {
+          lobbyEl.setActiveTab(2);
+        }
+      } else {
+        if (userBar) userBar.removeAttribute('hidden');
+        if (tabs) tabs.removeAttribute('hidden');
+        if (header) header.setAttribute('hidden', true);
+        if (lobbyClient.session) {
+          if (authEl) authEl.setAttribute('hidden', true);
+          if (mainEl) mainEl.removeAttribute('hidden');
+        } else {
+          if (mainEl) mainEl.setAttribute('hidden', true);
+          if (authEl) authEl.removeAttribute('hidden');
+        }
+      }
+    },
+
+    openSettingsDialog_: function() {
+      var lobbyEl = $('lobby');
+      if (!lobbyEl) return;
+      this.initializeDialog(lobbyEl);
+      this.setLobbySettingsMode_(Boolean(this.activeRoom_));
+      if (typeof lobbyEl.setActiveTab === 'function') {
+        lobbyEl.setActiveTab(2);
+      }
+      this.updateSettingsUi_();
+      this.showDialog(lobbyEl, Boolean(this.activeRoom_));
+    },
+
+    handleAudioUnlock_: function() {
+      this.soundEngine_.unlock();
+      if (
+        !this.voiceAudioUnlocked_ &&
+        this.activeRoom_ &&
+        this.activeRoom_.voice &&
+        this.activeRoom_.voice.connected
+      ) {
+        this.voiceAudioUnlocked_ = true;
+        this.activeRoom_.voice.setMasterVolume(this.activeRoom_.voice.masterVolume);
+      }
+    },
+
+    handleWindowBlur_: function() {
+      this.setPushToTalkActive_(false);
+    },
+
+    snapshotWormAudioState_: function() {
+      var snap = [];
+      if (this.state_ && this.state_.p) {
+        for (var i = 0; i < this.state_.p.length; i++) {
+          var w = this.state_.p[i];
+          snap.push(
+            w
+              ? { s: w.s, l: w.l, p: w.p, f: w.f, e: w.e }
+              : null
+          );
+        }
+      }
+      return snap;
+    },
+
+    resetSoundTracking_: function() {
+      this.soundEngine_.stopAllOngoing();
+      this.prevWormAudioState_ = this.snapshotWormAudioState_();
+    },
+
+    updateSounds_: function() {
+      if (!this.state_ || !this.state_.p) return;
+      var localWormSet = {};
+      for (var k = 0; k < this.localPlayers_.length; k++) {
+        if (this.localPlayers_[k].w >= 0) {
+          localWormSet[this.localPlayers_[k].w] = true;
+        }
+      }
+
+      if (this.prevWormAudioState_) {
+        for (var i = 0; i < this.state_.p.length; i++) {
+          var prev = this.prevWormAudioState_[i];
+          var curr = this.state_.p[i];
+          if (!prev || !curr) continue;
+          if (prev.s === 0 && curr.s === 0) {
+            var vol = localWormSet[i] ? 1.0 : 0.35;
+            if (curr.l > prev.l) {
+              var pickedNewPower = curr.p > 0 && curr.p !== prev.p;
+              this.soundEngine_.playEat(pickedNewPower, vol);
+            }
+            if (
+              (curr.p === 1 || curr.p === 2 || curr.p === 4) &&
+              curr.f === 1 &&
+              !(prev.p === curr.p && prev.f === 1)
+            ) {
+              this.soundEngine_.playPowerActivate(curr.p, vol);
+            }
+            if (curr.p === 3 && prev.p === 3 && prev.e - curr.e > 0.5) {
+              this.soundEngine_.playPowerActivate(3, vol);
+            }
+          }
+        }
+      }
+
+      var activeOngoing = { 1: false, 2: false, 4: false };
+      for (var l = 0; l < this.localPlayers_.length; l++) {
+        var wIdx = this.localPlayers_[l].w;
+        if (wIdx >= 0 && this.state_.p[wIdx]) {
+          var lw = this.state_.p[wIdx];
+          if (
+            lw.s === 0 &&
+            lw.f === 1 &&
+            (lw.p === 1 || lw.p === 2 || lw.p === 4)
+          ) {
+            activeOngoing[lw.p] = true;
+          }
+        }
+      }
+      this.soundEngine_.syncOngoingPowers(activeOngoing);
+      this.prevWormAudioState_ = this.snapshotWormAudioState_();
     },
 
     showLobbyError_: function(message) {
@@ -619,6 +1214,11 @@ wormy.Client = function() {
 
     disconnect: async function() {
       this.stop();
+      this.soundEngine_.stopAllOngoing();
+      this.prevWormAudioState_ = null;
+      this.voiceConnectSeq_++;
+      this.voiceReceiveOnly_ = false;
+      this.voicePeersByUserId_ = {};
       this.teardownTransport_();
       for (var i = 0; i < this.roomUnsubs_.length; i++) {
         this.roomUnsubs_[i]();
@@ -647,7 +1247,15 @@ wormy.Client = function() {
       setRoomCodeInUrl(null);
       this.updateRoomStatusBar_();
       this.updateConnectionBadge_({ status: 'connected' });
-      this.showDialog($('lobby'));
+      this.updateVoiceMeter_(0, false);
+      this.setVoiceStatusMessage_('', false);
+      this.updateVoiceUi_();
+      this.setLobbySettingsMode_(false);
+      var lobbyEl = $('lobby');
+      if (lobbyEl && typeof lobbyEl.setActiveTab === 'function') {
+        lobbyEl.setActiveTab(0);
+      }
+      this.showDialog(lobbyEl);
       if (lobbyClient.session) {
         void this.updateGameList();
       }
@@ -749,6 +1357,7 @@ wormy.Client = function() {
         };
         for (var i = 0; i < tabs.length; ++i)
           tabs[i].addEventListener('click', setActiveTab.bind(null, i));
+        dialog.setActiveTab = setActiveTab;
         setActiveTab(0);
       }
       dialog.setAttribute('ready', true);
@@ -766,7 +1375,7 @@ wormy.Client = function() {
             'click': bind(this, this.hideDialog),
             'touchstart': bind(this, this.hideDialog),
             'keydown': function(e) {
-              if (e.keyCode == 13 || e.keyCode == 27)
+              if (e.keyCode == 27 || (e.keyCode == 13 && dialog.id === 'instructions'))
                 self.hideDialog();
             },
           }], [dialog, {
@@ -801,9 +1410,14 @@ wormy.Client = function() {
         this.dialog.listeners = null;
       }
       if (this.dialog) {
+        var closingLobbySettings =
+          this.dialog === $('lobby') && this.lobbySettingsOnly_;
         $('dialogs').setAttribute('hidden', true);
         this.dialog.setAttribute('hidden', true);
         this.dialog = null;
+        if (closingLobbySettings) {
+          this.setLobbySettingsMode_(false);
+        }
       }
       if (document.activeElement && typeof document.activeElement.blur === 'function') {
         document.activeElement.blur();
@@ -812,6 +1426,7 @@ wormy.Client = function() {
 
     step: function() {
       if (this.started && wormy.Game.prototype.step.call(this)) {
+        this.updateSounds_();
         for (var i = 0; i < this.state_.p.length; i++) {
           // Only redraw if a worm moved.
           if ((this.state_.f % this.moveInterval) == 0 ||
@@ -1013,6 +1628,24 @@ wormy.Client = function() {
     },
 
     handleKeyDown_: function(e) {
+      this.handleAudioUnlock_();
+      if (
+        (e.code === 'Space' || e.keyCode === 32) &&
+        this.activeRoom_ &&
+        this.activeRoom_.voice &&
+        this.activeRoom_.voice.connected &&
+        !this.voiceReceiveOnly_ &&
+        this.activeRoom_.voice.mode === 'push-to-talk'
+      ) {
+        var tag = document.activeElement ? document.activeElement.tagName : '';
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          if (!e.repeat) {
+            this.setPushToTalkActive_(true);
+          }
+          return;
+        }
+      }
       if (this.dialog)
         return;
       document.body.classList.remove('touch');
@@ -1063,9 +1696,17 @@ wormy.Client = function() {
       }
     },
 
+    handleKeyUp_: function(e) {
+      if (e.code === 'Space' || e.keyCode === 32) {
+        this.setPushToTalkActive_(false);
+      }
+    },
+
     handleBackground_: function() {
       if (pageHidden()) {
         this.hiddenAt_ = performance.now();
+        this.soundEngine_.stopAllOngoing();
+        this.setPushToTalkActive_(false);
         if (this.started) {
           this.stop();
         }
@@ -1287,6 +1928,7 @@ wormy.Client = function() {
           playersEl.removeChild(existingWaitingRows[oldUid]);
         }
       }
+      this.updateVoiceIndicators_();
     },
 
     updateScores: function() {
@@ -1463,6 +2105,20 @@ wormy.Client = function() {
             self.updatePeerPings_();
           }),
         ];
+        if (room.voice && typeof room.voice.on === 'function') {
+          this.roomUnsubs_.push(
+            room.voice.on('statechange', function() {
+              self.updateVoiceUi_();
+              self.updateVoiceIndicators_();
+            }),
+            room.voice.on('participants', function(peers) {
+              self.handleVoiceParticipants_(peers);
+            }),
+            room.voice.on('level', function(rms, speaking) {
+              self.updateVoiceMeter_(rms, speaking);
+            })
+          );
+        }
 
         setRoomCodeInUrl(room.room.code || null);
         this.updateRoomStatusBar_();
@@ -1471,6 +2127,7 @@ wormy.Client = function() {
           attempt: 0,
         });
         this.syncConnectedPlayers_();
+        void this.applyVoiceSettings_();
 
         if (room.isBroadcaster) {
           var speed = this.resolveRoomSpeed_(room, initialSpeed);
@@ -1573,7 +2230,7 @@ wormy.Client = function() {
       this.hideDialog();
       var self = this;
       setTimeout(function() {
-        if (!self.activeRoom_) return;
+        if (!self.activeRoom_ || self.dialog) return;
         for (var i = 0; i < self.localPlayers_.length; i++) {
           if (self.localPlayers_[i].w >= 0) return;
         }
@@ -1599,6 +2256,7 @@ wormy.Client = function() {
           self.gameInterval = data.i;
         }
         self.reset(data.s);
+        self.resetSoundTracking_();
         for (var l = 0; l < self.localPlayers_.length; l++) {
           self.resetTurnQueue_(l);
         }
@@ -1714,6 +2372,20 @@ wormy.Client = function() {
         blockX * blockSize, blockY * blockSize, blockSize, blockSize);
     },
 
+    drawTileGrid_: function(ctx, col, row, blockSize) {
+      if (!this.settings_ || !this.settings_.gridLines) return;
+      var x = col * blockSize;
+      var y = row * blockSize;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      if (row > 0) {
+        ctx.fillRect(x, y, blockSize, 1);
+      }
+      if (col > 0) {
+        var topOffset = row > 0 ? 1 : 0;
+        ctx.fillRect(x, y + topOffset, 1, blockSize - topOffset);
+      }
+    },
+
     draw: function(ctx, state, spriteSheet, x1, y1, x2, y2, dx, dy, blockSize) {
       ctx.save();
       ctx.translate(dx, dy);
@@ -1728,6 +2400,7 @@ wormy.Client = function() {
               continue;
             var s = state.l[pos[0]][pos[1]][1];
             this.drawSprite(ctx, spriteSheet, blockSize, s == 1 ? 1 : 0, 0, pos[1], pos[0]);
+            this.drawTileGrid_(ctx, pos[1], pos[0], blockSize);
           }
         } else {
           this.canvasState = [];
@@ -1735,6 +2408,7 @@ wormy.Client = function() {
             for (var j = 0; j < y2 - y1; j++) {
               var s = state.l[y1 + j][x1 + i][1];
               this.drawSprite(ctx, spriteSheet, blockSize, s == 1 ? 1 : 0, 0, i, j);
+              this.drawTileGrid_(ctx, i, j, blockSize);
             }
           }
         }
@@ -1803,12 +2477,16 @@ wormy.Client = function() {
           // state.
           while (this.canvasState.length > 0) {
             var pos = this.canvasState.pop();
+            if (pos[0] < 0 || pos[0] >= state.l.length ||
+                pos[1] < 0 || pos[1] >= state.l[pos[0]].length)
+              continue;
             var s = state.l[pos[0]][pos[1]][1];
-            ctx.fillStyle = drawStyle[state.l[pos[0]][pos[1]]];
+            ctx.fillStyle = drawStyle[s == 1 ? 1 : 0];
             ctx.fillRect(pos[1] * blockSize,
                          pos[0] * blockSize,
                          blockSize,
                          blockSize);
+            this.drawTileGrid_(ctx, pos[1], pos[0], blockSize);
           }
           for (var i = 0; i < state.food.length; i++) {
             this.canvasState.push(state.food[i]);
@@ -1822,7 +2500,7 @@ wormy.Client = function() {
           for (var i = 0; i < state.p.length; i++) {
             for (var j = 0; j < state.p[i].t.length; j++) {
               this.canvasState.push(state.p[i].t[j]);
-              ctx.fillStyle = drawStyle[state.l[state.p[i].t[j][0]][state.p[i].t[j][1]]];
+              ctx.fillStyle = drawStyle[state.l[state.p[i].t[j][0]][state.p[i].t[j][1]][state.p[i].t[j][2]]];
               ctx.fillRect(state.p[i].t[j][1] * blockSize,
                            state.p[i].t[j][0] * blockSize,
                            blockSize,
@@ -1840,7 +2518,7 @@ wormy.Client = function() {
                            j * blockSize,
                            blockSize,
                            blockSize);
-
+              this.drawTileGrid_(ctx, i, j, blockSize);
             }
           }
         }

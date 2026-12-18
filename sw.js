@@ -3,7 +3,7 @@
 // Most of the code in this file is copied or heavily derived from
 // https://developers.google.com/web/fundamentals/primers/service-workers/
 
-var CACHE_VERSION = 11; // update this value when updating the app
+var CACHE_VERSION = 12; // update this value when updating the app
 var CACHE_NAME = 'wormy-cache-v' + CACHE_VERSION;
 var urlsToCache = [
   '.',
@@ -22,6 +22,7 @@ var urlsToCache = [
   'js/wormy-common.js',
   'js/wormy-levels.js',
   'js/wormy-server.js',
+  'js/wormy-sound.js',
 ];
 
 // install event: is run on first pageload or whenever sw.js is modified. Note

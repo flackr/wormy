@@ -451,3 +451,144 @@ button {
 button:hover {
   background: rgba(255, 255, 255, 0.15);
 }
+
+button.voice-active-ptt {
+  background: #16a34a;
+  border-color: #4ade80;
+  color: #fff;
+}
+
+button.voice-muted {
+  background: rgba(220, 38, 38, 0.75);
+  border-color: #f87171;
+}
+
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.settings-ingame-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.settings-ingame-header h2 {
+  margin: 0;
+}
+
+.setting-checkbox,
+.setting-row,
+.voice-meter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setting-checkbox {
+  cursor: pointer;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.setting-subrow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 16px;
+}
+
+.setting-value {
+  min-width: 40px;
+  font-family: monospace;
+  font-size: 12px;
+  color: #ddd;
+}
+
+.voice-meter-row {
+  font-size: 12px;
+  color: #ccc;
+}
+
+.voice-meter {
+  position: relative;
+  width: 160px;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  border: 1px solid #777;
+  overflow: hidden;
+}
+
+.voice-meter-fill {
+  height: 100%;
+  width: 0%;
+  background: #38bdf8;
+  transition: width 40ms linear;
+}
+
+.voice-meter-fill.speaking {
+  background: #4ade80;
+}
+
+.voice-threshold-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #facc15;
+  left: 8%;
+  pointer-events: none;
+}
+
+.voice-status-text {
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.voice-status-text.speaking {
+  color: #4ade80;
+  font-weight: bold;
+}
+
+.voice-status-message {
+  font-size: 12px;
+  color: #cbd5e1;
+  min-height: 16px;
+}
+
+.voice-status-message.error {
+  color: #f87171;
+}
+
+.voice-indicator {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 11px;
+  vertical-align: middle;
+}
+
+.voice-indicator.speaking {
+  color: #4ade80;
+  font-weight: bold;
+}
+
+.voice-indicator.joined {
+  color: #9ca3af;
+}
+
+.voice-indicator.muted {
+  color: #f87171;
+}
