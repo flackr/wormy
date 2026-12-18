@@ -218,14 +218,11 @@ wormy.Client = function() {
     this.gameListTimer_ = null;
     this.copyResetTimer_ = null;
     this.canvas = document.getElementById('gameCanvas');
-    this.lastPingUpdate_ = 0;
-    this.pingInFlight_ = false;
     this.lastOosTime_ = 0;
     this.hiddenAt_ = 0;
     this.wasReconnecting_ = false;
     this.lastPublishedDescription_ = null;
     this.wormPlayers_ = {};
-    this.userPings_ = {};
     this.flags = {
       retro: false,
     };
@@ -632,12 +629,10 @@ wormy.Client = function() {
       this.activeState_ = null;
       this.setClock(null);
       this.lastPublishedDescription_ = null;
-      this.pingInFlight_ = false;
       this.lastOosTime_ = 0;
       this.hiddenAt_ = 0;
       this.wasReconnecting_ = false;
       this.wormPlayers_ = {};
-      this.userPings_ = {};
       if (room) {
         try {
           await room.leave();
@@ -1052,31 +1047,40 @@ wormy.Client = function() {
       this.syncConnectedPlayers_();
     },
 
-    playerPings: function(data, userPings) {
-      if (Array.isArray(userPings)) {
-        for (var u = 0; u < userPings.length; u++) {
-          this.userPings_[String(userPings[u][0])] = userPings[u][1];
+    getPeerRttByUserId_: function(uid) {
+      var room = this.activeRoom_;
+      if (!room || uid === null || uid === undefined) return null;
+      var broadcasterId = room.broadcasterClientId;
+      if (!broadcasterId || typeof room.getPairPing !== 'function') {
+        return null;
+      }
+      var targetUid = String(uid);
+      if (String(room.userId) === targetUid) {
+        return room.getPairPing(room.clientId, broadcasterId);
+      }
+      var peers = typeof room.getPeers === 'function' ? room.getPeers() : [];
+      for (var i = 0; i < peers.length; i++) {
+        if (String(peers[i].userId) === targetUid) {
+          var rtt = room.getPairPing(peers[i].clientId, broadcasterId);
+          if (typeof rtt === 'number') {
+            return rtt;
+          }
         }
       }
-      var players = $('players').getElementsByClassName('player');
+      return null;
+    },
+
+    updatePeerPings_: function() {
+      var playersEl = $('players');
+      if (!playersEl) return;
+      var players = playersEl.getElementsByClassName('player');
       for (var i = 0; i < players.length; i++) {
-        if (players[i].classList.contains('waiting')) {
-          var uid = players[i].getAttribute('data-user-id');
-          if (uid && this.userPings_[uid] !== undefined) {
-            players[i].getElementsByClassName('ping')[0].textContent =
-              '(' + this.userPings_[uid] + 'ms)';
-          }
-          continue;
-        }
-        var pno = parseInt(players[i].getAttribute('number'), 10);
-        if (Array.isArray(data)) {
-          for (var j = 0; j < data.length; j++) {
-            if (pno == data[j][0]) {
-              players[i].getElementsByClassName('ping')[0].textContent =
-                '(' + data[j][1] + 'ms)';
-            }
-          }
-        }
+        var row = players[i];
+        var pingEl = row.getElementsByClassName('ping')[0];
+        if (!pingEl) continue;
+        var uid = row.getAttribute('data-user-id');
+        var rtt = this.getPeerRttByUserId_(uid);
+        pingEl.textContent = rtt !== null ? '(' + rtt + 'ms)' : '';
       }
     },
 
@@ -1130,6 +1134,11 @@ wormy.Client = function() {
             drawStyle[playerNo + 3];
           playersEl.appendChild(row);
         }
+        if (uid !== null && uid !== undefined) {
+          row.setAttribute('data-user-id', String(uid));
+        } else {
+          row.removeAttribute('data-user-id');
+        }
         row.getElementsByClassName('name')[0].textContent = info.name;
         row.local = false;
         for (var l = 0; l < this.localPlayers_.length; l++) {
@@ -1138,15 +1147,9 @@ wormy.Client = function() {
             break;
           }
         }
-        if (
-          uid !== null &&
-          uid !== undefined &&
-          this.userPings_[String(uid)] !== undefined &&
-          !row.getElementsByClassName('ping')[0].textContent
-        ) {
-          row.getElementsByClassName('ping')[0].textContent =
-            '(' + this.userPings_[String(uid)] + 'ms)';
-        }
+        var wormRtt = this.getPeerRttByUserId_(uid);
+        row.getElementsByClassName('ping')[0].textContent =
+          wormRtt !== null ? '(' + wormRtt + 'ms)' : '';
       }
 
       // Remove stale worm rows.
@@ -1208,15 +1211,9 @@ wormy.Client = function() {
             : 'Press Enter to join'
           : 'Waiting...';
         wRow.getElementsByClassName('status-text')[0].textContent = statusText;
-        var pingVal =
-          this.userPings_[wUid] !== undefined
-            ? this.userPings_[wUid]
-            : wInfo.isLocal && this.activeRoom_ && this.activeRoom_.rttMs !== null
-              ? this.activeRoom_.rttMs
-              : null;
-        if (pingVal !== null) {
-          wRow.getElementsByClassName('ping')[0].textContent = '(' + pingVal + 'ms)';
-        }
+        var pingVal = this.getPeerRttByUserId_(wUid);
+        wRow.getElementsByClassName('ping')[0].textContent =
+          pingVal !== null ? '(' + pingVal + 'ms)' : '';
       }
 
       // Remove waiting rows for users who spawned a worm or left.
@@ -1400,6 +1397,9 @@ wormy.Client = function() {
           room.mesh.onPeerLeft(function() {
             self.syncConnectedPlayers_();
           }),
+          room.onPeerPingUpdate(function() {
+            self.updatePeerPings_();
+          }),
         ];
 
         setRoomCodeInUrl(room.room.code || null);
@@ -1445,6 +1445,7 @@ wormy.Client = function() {
       var room = this.activeRoom_;
       if (!room) return;
       this.updateRoomStatusBar_();
+      this.updatePeerPings_();
 
       if (room.isBroadcaster) {
         if (window.server) return;
@@ -1482,7 +1483,6 @@ wormy.Client = function() {
           } else {
             this.socket.emit('load');
           }
-          this.updatePing();
         }
       }
     },
@@ -1531,8 +1531,6 @@ wormy.Client = function() {
           self.playerJoined(data.p, data.n, data.u);
         } else if (data.t == 'q') {
           self.playerQuit(data.p);
-        } else if (data.t == 'p') {
-          self.playerPings(data.d, data.u);
         }
       });
       this.socket.on('d', bind(this, this.eventReceived));
@@ -1541,33 +1539,7 @@ wormy.Client = function() {
       } else {
         this.socket.emit('load');
       }
-      if (this.activeRoom_ && this.activeRoom_.rttMs !== null) {
-        this.userPings_[String(this.activeRoom_.userId)] = this.activeRoom_.rttMs;
-        this.socket.emit('lag', this.activeRoom_.rttMs);
-      }
-      this.updatePing();
-    },
-
-    updatePing: function() {
-      var room = this.activeRoom_;
-      if (!this.socket || !room || !room.isServerWsConnected || this.pingInFlight_) {
-        return;
-      }
-      this.pingInFlight_ = true;
-      this.lastPingUpdate_ = performance.now();
-      var self = this;
-      room
-        .syncTime()
-        .then(function(sample) {
-          self.pingInFlight_ = false;
-          if (self.activeRoom_ !== room || !self.socket) return;
-          var rtt = Math.round(sample.rttMs);
-          self.userPings_[String(room.userId)] = rtt;
-          self.socket.emit('lag', rtt);
-        })
-        .catch(function() {
-          self.pingInFlight_ = false;
-        });
+      this.updatePeerPings_();
     },
 
     eventReceived: function(evt) {
@@ -1649,8 +1621,6 @@ wormy.Client = function() {
       // Minimap eventually?
       // this.draw(this.baseGameState_, 0, 0, 80, 50, 80, 50);
       this.updateScores();
-      if (performance.now() - this.lastPingUpdate_ > 10000)
-        this.updatePing();
     },
 
     drawSprite: function(ctx, spriteSheet, blockSize, spriteX, spriteY, blockX, blockY) {

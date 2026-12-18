@@ -556,27 +556,6 @@ wormy.Server = function() {
       }
     },
 
-    sendPing: function(clientIndex, ping) {
-      var client = this.clients[clientIndex];
-      if (!client) return;
-      client.ping = ping;
-      var pingData = [];
-      for (var j = 0; j < client.worms.length; j++) {
-        if (client.worms[j] >= 0) {
-          pingData.push([client.worms[j], ping]);
-        }
-      }
-      var userPings =
-        client.userId !== null && client.userId !== undefined
-          ? [[client.userId, ping]]
-          : [];
-      this.deliverControlCommand({
-        t: 'p',
-        d: pingData,
-        u: userPings,
-      });
-    },
-
     updatePlayerList: function() {
       var playerList = [];
       for (var i = 0; i < this.clients.length; i++) {
@@ -793,10 +772,6 @@ wormy.Server = function() {
         self.deliverImmediateCommand(socket, evt);
       });
 
-      socket.on('frame-ping', function() {
-        socket.emit('frame-pong', self.getPartialFrame());
-      });
-
       socket.on('disconnect', function() {
         var i = self.clientIndex(socket);
         if (i < 0) return;
@@ -832,15 +807,6 @@ wormy.Server = function() {
           self.notifyStatusChange_();
           console.log('INFO: Client '+addr+' disconnected, killing worms '+wormlist.join());
         }
-      });
-
-      /**
-       * Receives RTT ping updates (in ms) for the given player.
-       */
-      socket.on('lag', function(data) {
-        var i = self.clientIndex(socket);
-        if (i < 0) return;
-        self.sendPing(i, data);
       });
     },
   };
