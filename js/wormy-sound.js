@@ -134,6 +134,86 @@ wormy.SoundEngine = function() {
     },
 
     /**
+     * Upbeat short arpeggio when a worm starts (spawns or revives).
+     */
+    playSpawn: function(volumeScale) {
+      var ctx = this.getReadyContext_();
+      if (!ctx) return;
+      var vol = clamp(volumeScale !== undefined ? volumeScale : 1, 0, 1);
+      if (vol <= 0) return;
+
+      var now = ctx.currentTime;
+      var notes = [523.25, 659.25, 783.99]; // C5, E5, G5
+      var stepDur = 0.055;
+      for (var i = 0; i < notes.length; i++) {
+        var t = now + i * stepDur;
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(notes[i], t);
+
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.32 * vol, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+
+        osc.connect(gain);
+        gain.connect(this.masterGain_);
+        osc.start(t);
+        osc.stop(t + 0.095);
+      }
+    },
+
+    /**
+     * Punchy low crash/thud when a worm crashes into a wall or worm.
+     */
+    playCrash: function(volumeScale) {
+      var ctx = this.getReadyContext_();
+      if (!ctx) return;
+      var vol = clamp(volumeScale !== undefined ? volumeScale : 1, 0, 1);
+      if (vol <= 0) return;
+
+      var now = ctx.currentTime;
+
+      var osc = ctx.createOscillator();
+      var oscFilter = ctx.createBiquadFilter();
+      var oscGain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(175, now);
+      osc.frequency.exponentialRampToValueAtTime(46, now + 0.21);
+
+      oscFilter.type = 'lowpass';
+      oscFilter.frequency.setValueAtTime(460, now);
+      oscFilter.frequency.exponentialRampToValueAtTime(120, now + 0.21);
+
+      oscGain.gain.setValueAtTime(0.0001, now);
+      oscGain.gain.linearRampToValueAtTime(0.45 * vol, now + 0.008);
+      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.23);
+
+      osc.connect(oscFilter);
+      oscFilter.connect(oscGain);
+      oscGain.connect(this.masterGain_);
+      osc.start(now);
+      osc.stop(now + 0.24);
+
+      var noise = ctx.createBufferSource();
+      noise.buffer = this.getNoiseBuffer_(ctx);
+      var noiseFilter = ctx.createBiquadFilter();
+      noiseFilter.type = 'lowpass';
+      noiseFilter.frequency.setValueAtTime(950, now);
+      noiseFilter.frequency.exponentialRampToValueAtTime(140, now + 0.19);
+
+      var noiseGain = ctx.createGain();
+      noiseGain.gain.setValueAtTime(0.0001, now);
+      noiseGain.gain.linearRampToValueAtTime(0.42 * vol, now + 0.006);
+      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+
+      noise.connect(noiseFilter);
+      noiseFilter.connect(noiseGain);
+      noiseGain.connect(this.masterGain_);
+      noise.start(now, Math.random() * 0.5, 0.22);
+    },
+
+    /**
      * Short, distinct activation sound for each powerup:
      *  1 = speed, 2 = burrow, 3 = reverse, 4 = freeze/pause
      */
@@ -155,30 +235,30 @@ wormy.SoundEngine = function() {
     },
 
     playSpeedActivate_: function(ctx, vol) {
-      // Energetic rising turbo rev-up.
+      // Subtle, breezy upward boost sweep.
       var now = ctx.currentTime;
       var osc = ctx.createOscillator();
       var filter = ctx.createBiquadFilter();
       var gain = ctx.createGain();
 
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(240, now);
-      osc.frequency.exponentialRampToValueAtTime(880, now + 0.13);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(620, now + 0.11);
 
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(600, now);
-      filter.frequency.exponentialRampToValueAtTime(3200, now + 0.13);
-      filter.Q.value = 2.0;
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(1400, now + 0.11);
+      filter.Q.value = 0.8;
 
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(0.42 * vol, now + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      gain.gain.linearRampToValueAtTime(0.24 * vol, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
 
       osc.connect(filter);
       filter.connect(gain);
       gain.connect(this.masterGain_);
       osc.start(now);
-      osc.stop(now + 0.16);
+      osc.stop(now + 0.14);
     },
 
     playBurrowActivate_: function(ctx, vol) {
@@ -417,34 +497,37 @@ wormy.SoundEngine = function() {
     },
 
     createSpeedLoop_: function(ctx, level) {
-      // Rapid pulsing turbo hum.
+      // Soft, airy pulsing speed hum.
       var now = ctx.currentTime;
       var osc1 = ctx.createOscillator();
       var osc2 = ctx.createOscillator();
+      var osc2Gain = ctx.createGain();
       var filter = ctx.createBiquadFilter();
       var lfo = ctx.createOscillator();
       var lfoGain = ctx.createGain();
       var outGain = ctx.createGain();
 
-      osc1.type = 'sawtooth';
-      osc1.frequency.setValueAtTime(165, now);
+      osc1.type = 'triangle';
+      osc1.frequency.setValueAtTime(190, now);
 
-      osc2.type = 'triangle';
-      osc2.frequency.setValueAtTime(330, now);
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(380, now);
+      osc2Gain.gain.setValueAtTime(0.35, now);
 
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(620, now);
-      filter.Q.value = 3.0;
+      filter.frequency.setValueAtTime(460, now);
+      filter.Q.value = 0.9;
 
       lfo.type = 'sine';
-      lfo.frequency.setValueAtTime(11, now);
-      lfoGain.gain.setValueAtTime(200, now);
+      lfo.frequency.setValueAtTime(9, now);
+      lfoGain.gain.setValueAtTime(90, now);
 
       lfo.connect(lfoGain);
       lfoGain.connect(filter.frequency);
 
       osc1.connect(filter);
-      osc2.connect(filter);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(filter);
       filter.connect(outGain);
       outGain.connect(this.masterGain_);
 
@@ -455,10 +538,10 @@ wormy.SoundEngine = function() {
       return this.createLoopHandle_(
         ctx,
         outGain,
-        0.16,
+        0.085,
         level,
         [osc1, osc2, lfo],
-        [osc1, osc2, lfo, lfoGain, filter, outGain]
+        [osc1, osc2, osc2Gain, lfo, lfoGain, filter, outGain]
       );
     },
 

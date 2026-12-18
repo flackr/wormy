@@ -1291,11 +1291,20 @@ wormy.Client = function() {
 
       if (this.prevWormAudioState_) {
         for (var i = 0; i < this.state_.p.length; i++) {
-          var prev = this.prevWormAudioState_[i];
+          var prev =
+            i < this.prevWormAudioState_.length ? this.prevWormAudioState_[i] : null;
           var curr = this.state_.p[i];
-          if (!prev || !curr) continue;
-          if (prev.s === 0 && curr.s === 0) {
-            var vol = localWormSet[i] ? 1.0 : 0.7;
+          if (!curr) continue;
+          var vol = localWormSet[i] ? 1.0 : 0.7;
+          if (curr.s === 0 && (!prev || prev.s !== 0)) {
+            this.soundEngine_.playSpawn(vol);
+            continue;
+          }
+          if (prev && prev.s === 0 && curr.s === 1) {
+            this.soundEngine_.playCrash(vol);
+            continue;
+          }
+          if (prev && prev.s === 0 && curr.s === 0) {
             if (curr.l > prev.l) {
               var pickedNewPower = curr.p > 0 && curr.p !== prev.p;
               this.soundEngine_.playEat(pickedNewPower, vol);
