@@ -1416,10 +1416,19 @@ wormy.Client = function() {
           var localConn = this.startBroadcasterHost_(room, speed, null);
           this.connectClient(localConn);
         } else {
-          if (room.broadcasterClientId) {
+          if (typeof room.waitForBroadcaster === 'function') {
+            await room.waitForBroadcaster();
+          } else if (room.broadcasterClientId) {
             await room.waitForMesh([room.broadcasterClientId]);
           }
           if (this.activeRoom_ !== room) return;
+          if (this.connection_) {
+            // Connection already established by handleBroadcasterChange_ during wait.
+            if (this.dialog === $('connecting')) {
+              this.hideDialog();
+            }
+            return;
+          }
           if (room.isBroadcaster) {
             // Promoted while waiting for mesh!
             var promotedSpeed = this.resolveRoomSpeed_(room, initialSpeed);
@@ -1449,6 +1458,7 @@ wormy.Client = function() {
 
       if (room.isBroadcaster) {
         if (window.server) return;
+        var hadConnection = Boolean(this.connection_);
         // Take over hosting from the client's current live simulation state!
         var reclaimedWorms = this.getActiveLocalWorms_();
         var snapshot =
@@ -1466,16 +1476,26 @@ wormy.Client = function() {
         this.teardownTransport_();
         var speed = this.resolveRoomSpeed_(room);
         var localConn = this.startBroadcasterHost_(room, speed, snapshot);
-        this.attachConnection_(localConn, true, reclaimedWorms);
+        if (!hadConnection || this.dialog === $('connecting')) {
+          this.connectClient(localConn);
+        } else {
+          this.attachConnection_(localConn, true, reclaimedWorms);
+        }
       } else if (broadcasterId) {
         var prevWorms = this.getActiveLocalWorms_();
         var wasHosting = Boolean(window.server);
         if (wasHosting) {
           this.teardownTransport_();
         }
-        await room.waitForMesh([broadcasterId]);
+        if (typeof room.waitForBroadcaster === 'function') {
+          await room.waitForBroadcaster();
+        } else {
+          await room.waitForMesh([broadcasterId]);
+        }
         if (this.activeRoom_ !== room || room.isBroadcaster) return;
-        if (wasHosting || !this.connection_) {
+        if (!this.connection_ || this.dialog === $('connecting')) {
+          this.connectClient(new LobbyClientConnection(room));
+        } else if (wasHosting) {
           this.attachConnection_(new LobbyClientConnection(room), true, prevWorms);
         } else if (this.socket) {
           if (prevWorms.length > 0) {
