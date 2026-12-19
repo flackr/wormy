@@ -481,6 +481,10 @@ var wormy = function() {
       this.stateStale_ = false;
     },
 
+    onFrameStepped: function() {
+      // Optional subclass hook called immediately after each simulated frame.
+    },
+
     step: function() {
       var targetFrame = Math.floor((this.now() - this.gameStartTime_) / this.gameInterval);
       var updated = false;
@@ -501,6 +505,7 @@ var wormy = function() {
         }
         this.frame++;
         updated = true;
+        this.onFrameStepped();
       }
       return updated;
     },
