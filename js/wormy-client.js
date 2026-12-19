@@ -27,6 +27,7 @@ wormy.Client = function() {
   var VALID_VOICE_MODES = ['off', 'listen', 'voice-activity', 'push-to-talk', 'open'];
   var DEFAULT_SETTINGS = {
     gridLines: false,
+    visualEffects: true,
     sounds: true,
     voiceMode: 'off',
     vadThreshold: 0.02,
@@ -38,6 +39,7 @@ wormy.Client = function() {
   function loadSettings() {
     var settings = {
       gridLines: DEFAULT_SETTINGS.gridLines,
+      visualEffects: DEFAULT_SETTINGS.visualEffects,
       sounds: DEFAULT_SETTINGS.sounds,
       voiceMode: DEFAULT_SETTINGS.voiceMode,
       vadThreshold: DEFAULT_SETTINGS.vadThreshold,
@@ -53,6 +55,9 @@ wormy.Client = function() {
       if (!parsed || typeof parsed !== 'object') return settings;
       if (typeof parsed.gridLines === 'boolean') {
         settings.gridLines = parsed.gridLines;
+      }
+      if (typeof parsed.visualEffects === 'boolean') {
+        settings.visualEffects = parsed.visualEffects;
       }
       if (typeof parsed.sounds === 'boolean') {
         settings.sounds = parsed.sounds;
@@ -261,10 +266,12 @@ wormy.Client = function() {
                    '#800', // Wall colour.
                    '#760', // Food colour.
                    // Player colours.
-                   '#ff0', '#f00', '#0f0', '#55f',
-                   '#f0f', '#f80', '#aaa', '#f8f',
+                   '#f08018', '#f00', '#0f0', '#55f',
+                   '#f0f', '#c8a020', '#aaa', '#f8f',
                    '#080', '#80a', '#fb6', '#88f',
                    '#a06', '#0ee', '#9a4', '#22f'];
+  // Powerup food colours: 0=plain, 1=speed(yellow), 2=burrow(red), 3=reverse(green), 4=freeze(blue)
+  var foodDrawStyle = ['#f0f', '#ff0', '#f00', '#0f0', '#55f'];
   var spriteSize = 32;
   var spriteColour = '#ff1de0';
 
@@ -303,6 +310,9 @@ wormy.Client = function() {
     this.wormPlayers_ = {};
     this.settings_ = loadSettings();
     this.soundEngine_ = new wormy.SoundEngine({ enabled: this.settings_.sounds });
+    this.fx_ = new wormy.VisualEffects();
+    this.bgCanvas_ = null;
+    this.bgKey_ = null;
     this.prevWormAudioState_ = null;
     this.voiceReceiveOnly_ = false;
     this.voiceConnectSeq_ = 0;
@@ -360,21 +370,61 @@ wormy.Client = function() {
       s.onload = function() {
         var players = drawStyle.length - 3;
         var spriteSheet = document.createElement('canvas');
-        spriteSheet.width = s.width;
+        spriteSheet.width = spriteSize * 7;
         spriteSheet.height = spriteSize * (players + 2);
         var ctx = spriteSheet.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(s, 0, 0, s.width, s.height);
+        // Create sprite 6 on template row 1: sleeping head with a closed eye
+        // (derived from open-eye head sprite 3 so it colourizes cleanly per player).
+        ctx.drawImage(
+          s,
+          3 * spriteSize, spriteSize, spriteSize, spriteSize,
+          6 * spriteSize, spriteSize, spriteSize, spriteSize
+        );
+        ctx.save();
+        var eyeCx = 6 * spriteSize + 6.5;
+        var eyeCy = spriteSize + 9.0;
+        ctx.fillStyle = spriteColour;
+        ctx.beginPath();
+        ctx.arc(eyeCx, eyeCy, 4.7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.9;
+        ctx.beginPath();
+        ctx.arc(eyeCx, eyeCy, 4.8, 0, Math.PI * 2);
+        ctx.stroke();
+        // Curved closed-eye lid line (oriented along the head axis so it reads
+        // as a horizontal sleeping eyelid when moving left/right).
+        ctx.lineWidth = 2.0;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(eyeCx - 0.5, eyeCy - 2.6);
+        ctx.quadraticCurveTo(eyeCx + 1.8, eyeCy, eyeCx - 0.5, eyeCy + 2.6);
+        ctx.stroke();
+        ctx.restore();
+
         for (var i = 0; i < players; i++) {
-          var data = ctx.getImageData(0, spriteSize, s.width, spriteSize);
+          var data = ctx.getImageData(0, spriteSize, spriteSheet.width, spriteSize);
           self.colourizeImageData(data, hexToRgb(spriteColour),
                                         hexToRgb(drawStyle[i + 3]));
           ctx.putImageData(data, 0, (i + 2) * spriteSize);
         }
+        // Keep powerup food pellets (column 5, rows 2..5) in their canonical
+        // powerup colours (e.g. bright yellow for Speed even though player 0 is orange).
+        for (var pIdx = 1; pIdx < foodDrawStyle.length; pIdx++) {
+          var foodData = ctx.getImageData(5 * spriteSize, spriteSize, spriteSize, spriteSize);
+          self.colourizeImageData(foodData, hexToRgb(spriteColour),
+                                            hexToRgb(foodDrawStyle[pIdx]));
+          ctx.putImageData(foodData, 5 * spriteSize, (pIdx + 1) * spriteSize);
+        }
         // The spriteSheet is now structured as follows:
         //  - row 0 has the common sprites: 0:background, 1:wall, 2:food
-        //  - for each player i, row i+1 has sprites in that player color:
-        //    - 0:tail, 1:body, 2:corner, 3:head, 4:dead-head, 5:food
+        //  - for each player i, row i+2 has sprites in that player color:
+        //    - 0:tail, 1:body, 2:corner, 3:head, 4:dead-head, 5:food, 6:closed-eye head
         self.spriteSheet = spriteSheet;
+        if (self.fx_) {
+          self.fx_.setGroundTexture(spriteSheet);
+        }
         if (self.state_) {
           self.canvasState = null;
           self.requestDraw();
@@ -450,6 +500,7 @@ wormy.Client = function() {
     initializeSettings_: function() {
       var self = this;
       var gridEl = $('setting-grid-lines');
+      var fxEl = $('setting-visual-effects');
       var soundsEl = $('setting-sounds');
       var voiceModeEl = $('setting-voice-mode');
       var vadEl = $('setting-vad-threshold');
@@ -459,6 +510,19 @@ wormy.Client = function() {
         gridEl.addEventListener('change', function() {
           self.settings_.gridLines = Boolean(gridEl.checked);
           saveSettings(self.settings_);
+          self.canvasState = null;
+          self.requestDraw();
+        });
+      }
+
+      if (fxEl) {
+        fxEl.checked = Boolean(this.settings_.visualEffects);
+        fxEl.addEventListener('change', function() {
+          self.settings_.visualEffects = Boolean(fxEl.checked);
+          saveSettings(self.settings_);
+          if (!self.settings_.visualEffects && self.fx_) {
+            self.fx_.clearExtraEffects();
+          }
           self.canvasState = null;
           self.requestDraw();
         });
@@ -1625,6 +1689,9 @@ wormy.Client = function() {
     disconnect: async function() {
       this.stop();
       this.soundEngine_.stopAllOngoing();
+      if (this.fx_) {
+        this.fx_.clear();
+      }
       this.prevWormAudioState_ = null;
       this.voiceConnectSeq_++;
       this.voiceReceiveOnly_ = false;
@@ -1837,16 +1904,34 @@ wormy.Client = function() {
     },
 
     step: function() {
+      var simStepped = false;
       if (this.started && wormy.Game.prototype.step.call(this)) {
+        simStepped = true;
         this.updateSounds_();
+      }
+      var fxNeedsRedraw =
+        this.started && this.fx_ && !this.flags.retro
+          ? this.fx_.update(
+              this.state_,
+              Boolean(this.settings_.visualEffects),
+              simStepped
+            )
+          : false;
+      if (simStepped) {
+        var moved = false;
         for (var i = 0; i < this.state_.p.length; i++) {
           // Only redraw if a worm moved.
           if ((this.state_.f % this.moveInterval) == 0 ||
               this.state_.p[i].m) {
-            this.redraw();
+            moved = true;
             break;
           }
         }
+        if (moved || fxNeedsRedraw) {
+          this.redraw(false);
+        }
+      } else if (fxNeedsRedraw) {
+        this.redraw(true);
       }
     },
 
@@ -2068,6 +2153,7 @@ wormy.Client = function() {
       if (e.keyCode == 82) {
         this.flags.retro = !this.flags.retro;
         this.canvasState = null;
+        this.requestDraw();
       } else if (e.keyCode == 27) {
         this.stop();
         this.disconnect();
@@ -2718,6 +2804,9 @@ wormy.Client = function() {
         }
         self.reset(data.s);
         self.resetSoundTracking_();
+        if (self.fx_) {
+          self.fx_.clear();
+        }
         for (var l = 0; l < self.localPlayers_.length; l++) {
           self.resetTurnQueue_(l);
         }
@@ -2802,7 +2891,7 @@ wormy.Client = function() {
       return [(x2 - x1) * blockSize, (y2 - y1) * blockSize];
     },
 
-    redraw: function() {
+    redraw: function(skipScores) {
       this.drawRequested = false;
       var x1 = 0;
       var x2 = this.state_.l[0].length;
@@ -2824,7 +2913,9 @@ wormy.Client = function() {
                 x1, y1, x2, y2, dx, dy, blockSize);
       // Minimap eventually?
       // this.draw(this.baseGameState_, 0, 0, 80, 50, 80, 50);
-      this.updateScores();
+      if (skipScores !== true) {
+        this.updateScores();
+      }
     },
 
     drawSprite: function(ctx, spriteSheet, blockSize, spriteX, spriteY, blockX, blockY) {
@@ -2847,46 +2938,101 @@ wormy.Client = function() {
       }
     },
 
-    draw: function(ctx, state, spriteSheet, x1, y1, x2, y2, dx, dy, blockSize) {
-      ctx.save();
-      ctx.translate(dx, dy);
+    ensureBackgroundCanvas_: function(state, spriteSheet, x1, y1, x2, y2, dx, dy, blockSize, w, h) {
+      var bgKey = [
+        this.level,
+        w,
+        h,
+        dx,
+        dy,
+        blockSize,
+        spriteSheet ? 1 : 0,
+        this.settings_ && this.settings_.gridLines ? 1 : 0,
+      ].join('|');
+      if (this.bgCanvas_ && this.canvasState && this.bgKey_ === bgKey) {
+        return this.bgCanvas_;
+      }
+      if (!this.bgCanvas_) {
+        this.bgCanvas_ = document.createElement('canvas');
+      }
+      this.bgCanvas_.width = w;
+      this.bgCanvas_.height = h;
+      var bgCtx = this.bgCanvas_.getContext('2d');
+      bgCtx.clearRect(0, 0, w, h);
+      bgCtx.save();
+      bgCtx.translate(dx, dy);
       if (spriteSheet) {
-        if (this.canvasState) {
-          // If we have a previous state then erase the worms and food from that
-          // state.
-          while (this.canvasState.length > 0) {
-            var pos = this.canvasState.pop();
-            if (pos[0] < 0 || pos[0] >= state.l.length ||
-                pos[1] < 0 || pos[1] >= state.l[pos[0]].length)
-              continue;
-            var s = state.l[pos[0]][pos[1]][1];
-            this.drawSprite(ctx, spriteSheet, blockSize, s == 1 ? 1 : 0, 0, pos[1], pos[0]);
-            this.drawTileGrid_(ctx, pos[1], pos[0], blockSize);
+        for (var i = 0; i < x2 - x1; i++) {
+          for (var j = 0; j < y2 - y1; j++) {
+            var s = state.l[y1 + j][x1 + i][1];
+            this.drawSprite(bgCtx, spriteSheet, blockSize, s == 1 ? 1 : 0, 0, i, j);
+            this.drawTileGrid_(bgCtx, i, j, blockSize);
           }
-        } else {
-          this.canvasState = [];
-          for (var i = 0; i < x2 - x1; i++) {
-            for (var j = 0; j < y2 - y1; j++) {
-              var s = state.l[y1 + j][x1 + i][1];
-              this.drawSprite(ctx, spriteSheet, blockSize, s == 1 ? 1 : 0, 0, i, j);
-              this.drawTileGrid_(ctx, i, j, blockSize);
+        }
+      } else {
+        for (var i = 0; i < x2 - x1; i++) {
+          for (var j = 0; j < y2 - y1; j++) {
+            var s = state.l[y1 + j][x1 + i][1];
+            bgCtx.fillStyle = drawStyle[s == 1 ? 1 : 0];
+            bgCtx.fillRect(i * blockSize, j * blockSize, blockSize, blockSize);
+            this.drawTileGrid_(bgCtx, i, j, blockSize);
+          }
+        }
+      }
+      bgCtx.restore();
+      this.bgKey_ = bgKey;
+      this.canvasState = true;
+      return this.bgCanvas_;
+    },
+
+    draw: function(ctx, state, spriteSheet, x1, y1, x2, y2, dx, dy, blockSize) {
+      var w = ctx.canvas.width;
+      var h = ctx.canvas.height;
+      var bg = this.ensureBackgroundCanvas_(
+        state,
+        spriteSheet,
+        x1,
+        y1,
+        x2,
+        y2,
+        dx,
+        dy,
+        blockSize,
+        w,
+        h
+      );
+
+      // Blit pristine pre-rendered background each frame so effects/particles can
+      // never leave permanent damage or artifacts on adjacent tiles.
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(bg, 0, 0);
+
+      ctx.translate(dx, dy);
+      ctx.beginPath();
+      ctx.rect(0, 0, (x2 - x1) * blockSize, (y2 - y1) * blockSize);
+      ctx.clip();
+
+      if (spriteSheet) {
+        // Draw underground worms (layer 0), then disturbed ground & chasms,
+        // then food and surface worms (layer 1), then extra particle/lightning fx.
+        for (var layer = 0; layer < 2; layer++) {
+          if (layer == 1) {
+            ctx.globalAlpha = 1;
+            if (this.fx_) {
+              this.fx_.drawGroundEffects(ctx, state, blockSize);
+            }
+            for (var f = 0; f < state.food.length; f++) {
+              this.drawSprite(ctx, spriteSheet, blockSize, 5, (1 + state.food[f][2]), state.food[f][1], state.food[f][0]);
             }
           }
-        }
-
-        for (var i = 0; i < state.food.length; i++) {
-          this.canvasState.push(state.food[i]);
-          this.drawSprite(ctx, spriteSheet, blockSize, 5, (1 + state.food[i][2]), state.food[i][1], state.food[i][0]);
-        }
-        // Then draw the worms.
-        for (var layer = 0; layer < 2; layer++) {
           ctx.globalAlpha = layer == 0 ? 0.3 : 1;
           for (var i = 0; i < state.p.length; i++) {
             for (var j = 0; j < state.p[i].t.length; j++) {
               if (state.p[i].t[j][2] != layer)
                 continue;
               ctx.save();
-              this.canvasState.push(state.p[i].t[j]);
               ctx.translate(state.p[i].t[j][1] * blockSize + blockSize/2,
                             state.p[i].t[j][0] * blockSize + blockSize/2);
               var rotate = state.p[i].t[j][3];
@@ -2904,7 +3050,16 @@ wormy.Client = function() {
                 else
                   sprite = 4;
               } else if (j == state.p[i].t.length - 1) {
-                sprite = 0;
+                if (state.p[i].p == 3 && state.p[i].s == 0) {
+                  // Reverse ability: draw sleeping closed-eye head facing away from the body
+                  // so it looks like the tail wakes up into the head on reverse.
+                  sprite = 6;
+                  rotate = (rotate + 2) % 4;
+                  if (rotate == 3)
+                    ctx.scale(1, -1);
+                } else {
+                  sprite = 0;
+                }
               } else if (state.p[i].t[j + 1][3] != state.p[i].t[j][3]) {
                 sprite = 2;
                 if ((state.p[i].t[j][3] + 1) % 4 ==
@@ -2917,69 +3072,60 @@ wormy.Client = function() {
               // As a special case we draw the tail sprite under the head for
               // length 1 to avoid a discontinuous snake.
               if (state.p[i].t.length == 1) {
-                var tailPos = [state.p[i].t[j][0], state.p[i].t[j][1]];
-                tailPos[0] -= this.moveVectors[state.p[i].t[j][3]][0];
-                tailPos[1] -= this.moveVectors[state.p[i].t[j][3]][1];
-                this.canvasState.push(tailPos);
-                this.drawSprite(ctx, spriteSheet, blockSize,
-                               0, (2 + i), // Player
-                               -0.5, 0.5);
+                if (state.p[i].p == 3 && state.p[i].s == 0) {
+                  ctx.save();
+                  ctx.translate(0, blockSize);
+                  ctx.rotate(Math.PI);
+                  this.drawSprite(ctx, spriteSheet, blockSize,
+                                 6, (2 + i), // Player sleeping head
+                                 -0.5, -0.5);
+                  ctx.restore();
+                } else {
+                  this.drawSprite(ctx, spriteSheet, blockSize,
+                                 0, (2 + i), // Player
+                                 -0.5, 0.5);
+                }
               }
               this.drawSprite(ctx, spriteSheet, blockSize,
                             sprite, (2 + i), // Player
                             -0.5, -0.5);
+              if (this.fx_) {
+                this.fx_.drawWormSegmentOverlay(ctx, state.p[i], j, blockSize);
+              }
               ctx.restore();
             }
           }
         }
+        ctx.globalAlpha = 1;
+        if (this.fx_) {
+          this.fx_.drawBurrowRoofs(ctx, state, blockSize);
+          this.fx_.drawExtraEffects(
+            ctx,
+            state,
+            blockSize,
+            Boolean(this.settings_.visualEffects)
+          );
+        }
       } else {
-        if (this.canvasState) {
-          // If we have a previous state then erase the worms and food from that
-          // state.
-          while (this.canvasState.length > 0) {
-            var pos = this.canvasState.pop();
-            if (pos[0] < 0 || pos[0] >= state.l.length ||
-                pos[1] < 0 || pos[1] >= state.l[pos[0]].length)
-              continue;
-            var s = state.l[pos[0]][pos[1]][1];
-            ctx.fillStyle = drawStyle[s == 1 ? 1 : 0];
-            ctx.fillRect(pos[1] * blockSize,
-                         pos[0] * blockSize,
-                         blockSize,
-                         blockSize);
-            this.drawTileGrid_(ctx, pos[1], pos[0], blockSize);
-          }
-          for (var i = 0; i < state.food.length; i++) {
-            this.canvasState.push(state.food[i]);
-            ctx.fillStyle = drawStyle[state.l[state.food[i][0]][state.food[i][1]][1]];
-            ctx.fillRect(state.food[i][1] * blockSize,
-                         state.food[i][0] * blockSize,
-                         blockSize,
-                         blockSize);
-          }
-          // Then draw the worms.
+        // Retro mode: solid color blocks only, no special effects.
+        for (var f = 0; f < state.food.length; f++) {
+          ctx.fillStyle = foodDrawStyle[state.food[f][2] || 0] || drawStyle[2];
+          ctx.fillRect(state.food[f][1] * blockSize,
+                       state.food[f][0] * blockSize,
+                       blockSize,
+                       blockSize);
+        }
+        for (var layer = 0; layer < 2; layer++) {
+          ctx.globalAlpha = layer == 0 ? 0.3 : 1;
           for (var i = 0; i < state.p.length; i++) {
+            ctx.fillStyle = drawStyle[3 + i] || '#fff';
             for (var j = 0; j < state.p[i].t.length; j++) {
-              this.canvasState.push(state.p[i].t[j]);
-              ctx.fillStyle = drawStyle[state.l[state.p[i].t[j][0]][state.p[i].t[j][1]][state.p[i].t[j][2]]];
+              if (state.p[i].t[j][2] != layer)
+                continue;
               ctx.fillRect(state.p[i].t[j][1] * blockSize,
                            state.p[i].t[j][0] * blockSize,
                            blockSize,
                            blockSize);
-            }
-          }
-        } else {
-          this.canvasState = [];
-          for (var i = 0; i < x2 - x1; i++) {
-            for (var j = 0; j < y2 - y1; j++) {
-              if (state.l[y1 + j][x1 + i][1] > 1)
-                this.canvasState.push([y1 + j, x1 + i]);
-              ctx.fillStyle = drawStyle[state.l[y1 + j][x1 + i][1]];
-              ctx.fillRect(i * blockSize,
-                           j * blockSize,
-                           blockSize,
-                           blockSize);
-              this.drawTileGrid_(ctx, i, j, blockSize);
             }
           }
         }

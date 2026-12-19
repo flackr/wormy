@@ -3,7 +3,7 @@
 // Most of the code in this file is copied or heavily derived from
 // https://developers.google.com/web/fundamentals/primers/service-workers/
 
-var CACHE_VERSION = 15; // update this value when updating the app
+var CACHE_VERSION = 20; // update this value when updating the app
 var CACHE_NAME = 'wormy-cache-v' + CACHE_VERSION;
 var urlsToCache = [
   '.',
@@ -20,6 +20,7 @@ var urlsToCache = [
   'js/main.js',
   'js/wormy-client.js',
   'js/wormy-common.js',
+  'js/wormy-fx.js',
   'js/wormy-levels.js',
   'js/wormy-server.js',
   'js/wormy-sound.js',
