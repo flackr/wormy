@@ -10,6 +10,10 @@ body {
   background-color: #444;
 }
 
+#gameCanvas {
+  display: block;
+}
+
 #dialogs {
   position: absolute;
   width: 100%;
@@ -141,58 +145,203 @@ h2 {
   width: 100%;
 }
 
-.progress {
-  border: 1px solid #888;
-  -webkit-border-radius: 3px;
-  -moz-border-radius: 3px;
-  border-radius: 3px;
-  background-color: black;
+.players-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-y: auto;
+  min-height: 0;
 }
 
-.progress > div {
-  position: relative;
-}
-
-.progress > div > * {
-  -webkit-box-sizing: border-box;
-  -moz-box-sizing: border-box;
+.player {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-left: 3px solid rgba(255, 255, 255, 0.25);
+  font-size: 12px;
   box-sizing: border-box;
-  position: absolute;
-  width: 0;
+  max-width: 100%;
 }
 
-.progress > div > .bar {
-  background-color: red;
-  -webkit-border-radius: 3px;
-  -moz-border-radius: 3px;
-  border-radius: 3px;
-  height: 8px;
-  margin-top: -4px;
+.player.local {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.08);
 }
 
-.progress > div > .energy-bar {
-  background-color: white;
-  -webkit-border-radius: 1px;
-  -moz-border-radius: 1px;
-  border-radius: 1px;
-  border: 1px solid black;
-  height: 4px;
-  margin-top: -2px;
+.player.dead {
+  opacity: 0.65;
 }
 
 .player span {
   white-space: nowrap;
 }
 
+.player .name {
+  font-weight: bold;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player .ping {
+  font-size: 10px;
+  color: #9ca3af;
+}
+
+.player .ping:empty {
+  display: none;
+}
+
+.player.waiting {
+  border-left-color: #6b7280;
+}
+
 .player.waiting .name {
   color: #ccc;
+  font-weight: normal;
 }
 
 .player.waiting .waiting-status {
   color: #9ca3af;
   font-style: italic;
-  font-size: 12px;
-  padding-left: 6px;
+  font-size: 11px;
+}
+
+.power-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.power-badge[data-power="0"] {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.power-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  transition: height 60ms linear;
+}
+
+.power-badge[data-power="1"] .power-fill {
+  background: #eab308;
+}
+
+.power-badge[data-power="2"] .power-fill {
+  background: #dc2626;
+}
+
+.power-badge[data-power="3"] .power-fill {
+  background: #16a34a;
+}
+
+.power-badge[data-power="4"] .power-fill {
+  background: #3b82f6;
+}
+
+.power-badge.ready[data-power="1"] {
+  border-color: #fde047;
+}
+
+.power-badge.ready[data-power="2"] {
+  border-color: #f87171;
+}
+
+.power-badge.ready[data-power="3"] {
+  border-color: #4ade80;
+}
+
+.power-badge.ready[data-power="4"] {
+  border-color: #60a5fa;
+}
+
+.power-badge.active[data-power="1"] {
+  box-shadow: 0 0 6px rgba(250, 204, 21, 0.9);
+}
+
+.power-badge.active[data-power="2"] {
+  box-shadow: 0 0 6px rgba(248, 113, 113, 0.9);
+}
+
+.power-badge.active[data-power="3"] {
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.9);
+}
+
+.power-badge.active[data-power="4"] {
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.9);
+}
+
+.power-icon {
+  position: relative;
+  z-index: 1;
+  display: none;
+  color: rgba(255, 255, 255, 0.65);
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.95));
+}
+
+.power-badge.ready .power-icon,
+.power-badge.active .power-icon {
+  color: #fff;
+}
+
+.power-badge[data-power="1"] .power-icon-1,
+.power-badge[data-power="2"] .power-icon-2,
+.power-badge[data-power="3"] .power-icon-3,
+.power-badge[data-power="4"] .power-icon-4 {
+  display: block;
+}
+
+.length-meter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 46px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.length-meter .bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0%;
+  opacity: 0.72;
+}
+
+.length-meter .length-pct {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  font-weight: bold;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
 }
 
 #wormy-game-list .players.has-players {
@@ -295,13 +444,22 @@ body.touch .touch {
   right: auto;
 }
 
-#gameinfo .dialog {
-  margin-left: auto;
-  margin-right: auto;
-  margin-top: 5px;
+#gameinfo {
+  box-sizing: border-box;
+  padding: 4px 8px;
   overflow: hidden;
-  padding: 5px;
-  width: 80%;
+}
+
+#gameinfo .dialog {
+  margin: 0 auto;
+  width: 100%;
+  max-width: 1100px;
+  max-height: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 #wormy-game-list {
@@ -397,7 +555,47 @@ body.touch .touch {
 .room-status-actions {
   margin-left: auto;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+}
+
+.icon-btn svg {
+  display: block;
+}
+
+#voice-mute-btn .mic-slash {
+  opacity: 0;
+}
+
+#voice-mute-btn.voice-muted .mic-slash {
+  opacity: 1;
+}
+
+#copy-invite-btn .icon-check {
+  display: none;
+}
+
+#copy-invite-btn.copied {
+  background: rgba(22, 163, 74, 0.75);
+  border-color: #4ade80;
+}
+
+#copy-invite-btn.copied .icon-link {
+  display: none;
+}
+
+#copy-invite-btn.copied .icon-check {
+  display: block;
 }
 
 .status-badge {
@@ -573,10 +771,6 @@ button.voice-muted {
   color: #f87171;
 }
 
-.player-name-cell {
-  white-space: nowrap;
-}
-
 .voice-indicator {
   display: inline-flex;
   align-items: center;
@@ -584,12 +778,12 @@ button.voice-muted {
   width: 20px;
   height: 20px;
   padding: 0;
-  margin-right: 4px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: transparent;
   vertical-align: middle;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .voice-indicator:hover {

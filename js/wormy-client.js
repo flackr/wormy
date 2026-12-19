@@ -942,7 +942,9 @@ wormy.Client = function() {
       if (muteBtn) {
         if (connected && !this.voiceReceiveOnly_) {
           muteBtn.removeAttribute('hidden');
-          muteBtn.textContent = voice.muted ? 'Unmute' : 'Mute';
+          var muteLabel = voice.muted ? 'Unmute microphone' : 'Mute microphone';
+          muteBtn.title = muteLabel;
+          muteBtn.setAttribute('aria-label', muteLabel);
           if (voice.muted) {
             muteBtn.classList.add('voice-muted');
           } else {
@@ -1586,10 +1588,14 @@ wormy.Client = function() {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(shareUrl);
           if (btn) {
-            btn.textContent = 'Copied!';
+            btn.classList.add('copied');
+            btn.title = 'Invite link copied!';
+            btn.setAttribute('aria-label', 'Invite link copied');
             clearTimeout(this.copyResetTimer_);
             this.copyResetTimer_ = setTimeout(function() {
-              btn.textContent = 'Copy Invite';
+              btn.classList.remove('copied');
+              btn.title = 'Copy invite link';
+              btn.setAttribute('aria-label', 'Copy invite link');
             }, 1500);
           }
           return;
@@ -2193,7 +2199,7 @@ wormy.Client = function() {
         if (!pingEl) continue;
         var uid = row.getAttribute('data-user-id');
         var rtt = this.getPeerRttByUserId_(uid);
-        pingEl.textContent = rtt !== null ? '(' + rtt + 'ms)' : '';
+        pingEl.textContent = rtt !== null ? rtt + 'ms' : '';
       }
     },
 
@@ -2241,6 +2247,7 @@ wormy.Client = function() {
           row = $('player').cloneNode(true);
           row.setAttribute('number', playerNo);
           row.removeAttribute('id');
+          row.style.borderLeftColor = drawStyle[playerNo + 3];
           row.getElementsByClassName('name')[0].style.color =
             drawStyle[playerNo + 3];
           row.getElementsByClassName('bar')[0].style.backgroundColor =
@@ -2260,9 +2267,10 @@ wormy.Client = function() {
             break;
           }
         }
+        row.classList.toggle('local', row.local);
         var wormRtt = this.getPeerRttByUserId_(uid);
         row.getElementsByClassName('ping')[0].textContent =
-          wormRtt !== null ? '(' + wormRtt + 'ms)' : '';
+          wormRtt !== null ? wormRtt + 'ms' : '';
       }
 
       // Remove stale worm rows.
@@ -2317,16 +2325,17 @@ wormy.Client = function() {
         }
         wRow.local = wInfo.isLocal;
         wRow.waiting = true;
+        wRow.classList.toggle('local', wInfo.isLocal);
         wRow.getElementsByClassName('name')[0].textContent = wInfo.alias;
         var statusText = wInfo.isLocal
           ? document.body.classList.contains('touch')
             ? 'Tap center to join'
-            : 'Press Enter to join'
-          : 'Waiting...';
+            : 'Enter to join'
+          : 'Waiting';
         wRow.getElementsByClassName('status-text')[0].textContent = statusText;
         var pingVal = this.getPeerRttByUserId_(wUid);
         wRow.getElementsByClassName('ping')[0].textContent =
-          pingVal !== null ? '(' + pingVal + 'ms)' : '';
+          pingVal !== null ? pingVal + 'ms' : '';
       }
 
       // Remove waiting rows for users who spawned a worm or left.
@@ -2363,17 +2372,55 @@ wormy.Client = function() {
           var progress = 0;
           var energy = 0;
           var powerup = 0;
-          if (this.state_.p.length > pno && this.state_.p[pno].t) {
-            progress = this.state_.p[pno].t.length / goal;
-            energy = this.state_.p[pno].e;
-            powerup = this.state_.p[pno].p;
+          var usingPower = false;
+          var isDead = false;
+          if (this.state_.p.length > pno && this.state_.p[pno]) {
+            var worm = this.state_.p[pno];
+            if (worm.t) {
+              progress = worm.t.length / goal;
+            }
+            energy = worm.e || 0;
+            powerup = worm.p || 0;
+            usingPower = Boolean(worm.s === 0 && worm.f === 1 && powerup > 0);
+            isDead = worm.s !== 0;
           }
           if (progress > 1) progress = 1;
-          var ebar = players[i].getElementsByClassName('energy-bar')[0];
-          ebar.style.width = Math.round(100 * energy) + '%';
-          ebar.style.backgroundColor = drawStyle[2 + powerup];
+          var pct = Math.round(100 * progress);
+          var energyPct = Math.round(100 * Math.max(0, Math.min(1, energy)));
+          var powerBadge = players[i].getElementsByClassName('power-badge')[0];
+          if (powerBadge) {
+            powerBadge.setAttribute('data-power', String(powerup));
+            var powerFill = powerBadge.getElementsByClassName('power-fill')[0];
+            if (powerFill) {
+              powerFill.style.height = (powerup > 0 ? energyPct : 0) + '%';
+            }
+            var powerDef = this.powers[powerup];
+            var isReady = Boolean(
+              powerup > 0 && powerDef && energy >= powerDef.activation
+            );
+            powerBadge.classList.toggle('ready', isReady);
+            powerBadge.classList.toggle('active', usingPower);
+            var powerLabel =
+              powerup > 0 && powerDef
+                ? powerDef.name.charAt(0).toUpperCase() +
+                  powerDef.name.slice(1) +
+                  ' (' +
+                  energyPct +
+                  '%)'
+                : 'No powerup';
+            if (powerBadge.title !== powerLabel) {
+              powerBadge.title = powerLabel;
+            }
+          }
           var pbar = players[i].getElementsByClassName('bar')[0];
-          pbar.style.width = Math.round(100 * progress) + '%';
+          if (pbar) {
+            pbar.style.width = pct + '%';
+          }
+          var pctEl = players[i].getElementsByClassName('length-pct')[0];
+          if (pctEl) {
+            pctEl.textContent = pct + '%';
+          }
+          players[i].classList.toggle('dead', isDead);
           players[i].progress = progress;
         }
         if (i > 0 && playerScore(players[i - 1]) < playerScore(players[i]))
@@ -2717,7 +2764,7 @@ wormy.Client = function() {
       this.canvasState = null;
       var w = document.body.clientWidth;
       var h = document.body.clientHeight;
-      var minPanelHeight = 80;
+      var minPanelHeight = 86;
 
       var canvasSize = this.computeViewingSize(w, h - minPanelHeight);
       var devicePixelRatio = 1;
