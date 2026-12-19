@@ -29,7 +29,7 @@ wormy.Client = function() {
     gridLines: false,
     visualEffects: true,
     sounds: true,
-    voiceMode: 'off',
+    voiceMode: 'listen',
     vadThreshold: 0.02,
     voiceMuted: false,
     voiceMasterVolume: 1.0,
