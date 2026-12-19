@@ -30,6 +30,23 @@ wormy.VisualEffects = function() {
   }
 
   /**
+   * Returns 0 while energy < activation, then ramps smoothly up to 1.0
+   * at Math.max(0.8, activation).
+   */
+  function getInactiveChargeIntensity(powerId, energy) {
+    var powers = wormy.Game && wormy.Game.prototype && wormy.Game.prototype.powers;
+    var activation =
+      powers && powers[powerId] && typeof powers[powerId].activation === 'number'
+        ? powers[powerId].activation
+        : 0.2;
+    if (energy < activation) return 0;
+    var fullAt = Math.max(0.8, activation);
+    if (energy >= fullAt || fullAt <= activation) return 1;
+    var t = (energy - activation) / (fullAt - activation);
+    return 0.2 + 0.8 * t;
+  }
+
+  /**
    * Builds a 48x32 half-hole sprite drawn UNDER the surface worm on the tile
    * where it enters or exits underground (oriented for movement UP: dir = 0,
    * moving toward y = 0). Shows the dark pit opening and dirt rim on the
@@ -478,50 +495,70 @@ wormy.VisualEffects = function() {
         if (!extraEnabled) continue;
 
         // Power 1 (Speed): lightning bolts coursing along body.
+        // Inactive lightning is off below activation and ramps up to 100% at max(80%, activation).
         if (w.p === 1) {
           var activeSpeed = w.f === 1;
-          var boltRate = activeSpeed ? 11.5 : 2.6;
-          if (Math.random() < boltRate * dt) {
-            this.spawnLightningBolt_(i, w.t.length, activeSpeed);
+          var speedIntensity = activeSpeed ? 1 : getInactiveChargeIntensity(1, w.e || 0);
+          if (speedIntensity > 0) {
+            var boltRate = activeSpeed ? 11.5 : 2.6 * speedIntensity;
+            if (Math.random() < boltRate * dt) {
+              this.spawnLightningBolt_(i, w.t.length, activeSpeed);
+            }
+            if (activeSpeed && Math.random() < 6.0 * dt) {
+              this.spawnLightningBolt_(i, w.t.length, true);
+            }
+            hasContinuousVisual = true;
           }
-          if (activeSpeed && Math.random() < 6.0 * dt) {
-            this.spawnLightningBolt_(i, w.t.length, true);
-          }
-          hasContinuousVisual = true;
         }
 
         // Power 2 (Burrow): brownish square dirt bits flying away from the worm's head & body.
+        // Inactive surface dirt is off below activation and ramps up to 100% at max(80%, activation).
         if (w.p === 2) {
           var isUnderground = head[2] === 0;
-          if (moved && simStepped) {
-            if (isUnderground) {
-              this.spawnHeadDirtSpray_(head[0], head[1], head[3], 2, 1.05);
-              if (w.t.length > 2 && Math.random() < 0.5) {
-                var bodySeg = w.t[1 + Math.floor(Math.random() * Math.min(w.t.length - 1, 8))];
-                if (bodySeg[2] === 0) {
-                  this.spawnDirtBurst_(bodySeg[0], bodySeg[1], 1, 0.75);
+          var burrowIntensity = isUnderground || w.f === 1
+            ? 1
+            : getInactiveChargeIntensity(2, w.e || 0);
+          if (burrowIntensity > 0) {
+            if (moved && simStepped) {
+              if (isUnderground) {
+                this.spawnHeadDirtSpray_(head[0], head[1], head[3], 2, 1.05);
+                if (w.t.length > 2 && Math.random() < 0.5) {
+                  var bodySeg = w.t[1 + Math.floor(Math.random() * Math.min(w.t.length - 1, 8))];
+                  if (bodySeg[2] === 0) {
+                    this.spawnDirtBurst_(bodySeg[0], bodySeg[1], 1, 0.75);
+                  }
                 }
+              } else if (Math.random() < burrowIntensity) {
+                this.spawnHeadDirtSpray_(
+                  head[0],
+                  head[1],
+                  head[3],
+                  Math.random() < 0.35 * burrowIntensity ? 2 : 1,
+                  0.8
+                );
               }
-            } else {
-              this.spawnHeadDirtSpray_(head[0], head[1], head[3], Math.random() < 0.35 ? 2 : 1, 0.8);
             }
+            hasContinuousVisual = true;
           }
-          hasContinuousVisual = true;
         }
 
         // Power 4 (Freeze): frost mist visibly wafting off the body.
+        // Inactive frost is off below activation and ramps up to 100% at max(80%, activation).
         if (w.p === 4) {
           var isFrozen = w.f === 1;
-          var frostRate = isFrozen
-            ? Math.min(28, 6 + w.t.length * 0.6)
-            : Math.min(10, 2.5 + w.t.length * 0.2);
-          var expected = frostRate * dt;
-          var count = Math.floor(expected) + (Math.random() < expected - Math.floor(expected) ? 1 : 0);
-          for (var f = 0; f < count; f++) {
-            var segIdx = Math.floor(Math.random() * w.t.length);
-            this.spawnFrostParticle_(w.t[segIdx][0], w.t[segIdx][1], isFrozen);
+          var freezeIntensity = isFrozen ? 1 : getInactiveChargeIntensity(4, w.e || 0);
+          if (freezeIntensity > 0) {
+            var frostRate = isFrozen
+              ? Math.min(28, 6 + w.t.length * 0.6)
+              : Math.min(10, 2.5 + w.t.length * 0.2) * freezeIntensity;
+            var expected = frostRate * dt;
+            var count = Math.floor(expected) + (Math.random() < expected - Math.floor(expected) ? 1 : 0);
+            for (var f = 0; f < count; f++) {
+              var segIdx = Math.floor(Math.random() * w.t.length);
+              this.spawnFrostParticle_(w.t[segIdx][0], w.t[segIdx][1], isFrozen);
+            }
+            hasContinuousVisual = true;
           }
-          hasContinuousVisual = true;
         }
       }
 

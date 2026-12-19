@@ -378,7 +378,7 @@ wormy.Client = function() {
       s.onload = function() {
         var players = drawStyle.length - 3;
         var spriteSheet = document.createElement('canvas');
-        spriteSheet.width = spriteSize * 7;
+        spriteSheet.width = spriteSize * 8;
         spriteSheet.height = spriteSize * (players + 2);
         var ctx = spriteSheet.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(s, 0, 0, s.width, s.height);
@@ -411,6 +411,46 @@ wormy.Client = function() {
         ctx.stroke();
         ctx.restore();
 
+        // Create sprite 7 on template row 1: half-open eye head (Reverse charged & ready).
+        ctx.drawImage(
+          s,
+          3 * spriteSize, spriteSize, spriteSize, spriteSize,
+          7 * spriteSize, spriteSize, spriteSize, spriteSize
+        );
+        ctx.save();
+        var halfEyeCx = 7 * spriteSize + 6.5;
+        var halfEyeCy = spriteSize + 9.0;
+        ctx.beginPath();
+        ctx.arc(halfEyeCx, halfEyeCy, 4.7, 0, Math.PI * 2);
+        ctx.clip();
+        // Clean bright white lower eye so it reads clearly even at small tile sizes.
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(halfEyeCx - 5, halfEyeCy - 5, 10, 10);
+        // Small crisp pupil peeking forward below the drooping eyelid.
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(halfEyeCx + 1.8, halfEyeCy - 1.8, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+        // Drooping upper eyelid in worm colour covering the top ~42% (-x side).
+        ctx.fillStyle = spriteColour;
+        ctx.fillRect(halfEyeCx - 5, halfEyeCy - 5, 4.3, 10);
+        // Crisp horizontal eyelid crease (vertical in UP-facing sprite space).
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(halfEyeCx - 0.7, halfEyeCy - 5);
+        ctx.lineTo(halfEyeCx - 0.7, halfEyeCy + 5);
+        ctx.stroke();
+        ctx.restore();
+        // Outer eye outline.
+        ctx.save();
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(halfEyeCx, halfEyeCy, 4.8, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+
         for (var i = 0; i < players; i++) {
           var data = ctx.getImageData(0, spriteSize, spriteSheet.width, spriteSize);
           self.colourizeImageData(data, hexToRgb(spriteColour),
@@ -428,7 +468,7 @@ wormy.Client = function() {
         // The spriteSheet is now structured as follows:
         //  - row 0 has the common sprites: 0:background, 1:wall, 2:food
         //  - for each player i, row i+2 has sprites in that player color:
-        //    - 0:tail, 1:body, 2:corner, 3:head, 4:dead-head, 5:food, 6:closed-eye head
+        //    - 0:tail, 1:body, 2:corner, 3:head, 4:dead-head, 5:food, 6:closed-eye head, 7:half-open-eye head
         self.spriteSheet = spriteSheet;
         if (self.fx_) {
           self.fx_.setGroundTexture(spriteSheet);
@@ -3142,9 +3182,10 @@ wormy.Client = function() {
                   sprite = 4;
               } else if (j == state.p[i].t.length - 1) {
                 if (state.p[i].p == 3 && state.p[i].s == 0) {
-                  // Reverse ability: draw sleeping closed-eye head facing away from the body
-                  // so it looks like the tail wakes up into the head on reverse.
-                  sprite = 6;
+                  // Reverse ability: closed-eye head while charging, half-open eye
+                  // once charged enough to activate, waking into full head on reverse.
+                  var revActivation = this.powers[3] ? this.powers[3].activation : 1;
+                  sprite = state.p[i].e >= revActivation ? 7 : 6;
                   rotate = (rotate + 2) % 4;
                   if (rotate == 3)
                     ctx.scale(1, -1);
@@ -3164,11 +3205,12 @@ wormy.Client = function() {
               // length 1 to avoid a discontinuous snake.
               if (state.p[i].t.length == 1) {
                 if (state.p[i].p == 3 && state.p[i].s == 0) {
+                  var revAct1 = this.powers[3] ? this.powers[3].activation : 1;
                   ctx.save();
                   ctx.translate(0, blockSize);
                   ctx.rotate(Math.PI);
                   this.drawSprite(ctx, spriteSheet, blockSize,
-                                 6, (2 + i), // Player sleeping head
+                                 state.p[i].e >= revAct1 ? 7 : 6, (2 + i),
                                  -0.5, -0.5);
                   ctx.restore();
                 } else {
