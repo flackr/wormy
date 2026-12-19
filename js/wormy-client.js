@@ -379,81 +379,12 @@ wormy.Client = function() {
       s.onload = function() {
         var players = drawStyle.length - 3;
         var spriteSheet = document.createElement('canvas');
-        spriteSheet.width = spriteSize * 8;
+        spriteSheet.width = s.width;
         spriteSheet.height = spriteSize * (players + 2);
         var ctx = spriteSheet.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(s, 0, 0, s.width, s.height);
-        // Create sprite 6 on template row 1: sleeping head with a closed eye
-        // (derived from open-eye head sprite 3 so it colourizes cleanly per player).
-        ctx.drawImage(
-          s,
-          3 * spriteSize, spriteSize, spriteSize, spriteSize,
-          6 * spriteSize, spriteSize, spriteSize, spriteSize
-        );
-        ctx.save();
-        var eyeCx = 6 * spriteSize + 6.5;
-        var eyeCy = spriteSize + 9.0;
-        ctx.fillStyle = spriteColour;
-        ctx.beginPath();
-        ctx.arc(eyeCx, eyeCy, 4.7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#000';
-        ctx.lineWidth = 1.9;
-        ctx.beginPath();
-        ctx.arc(eyeCx, eyeCy, 4.8, 0, Math.PI * 2);
-        ctx.stroke();
-        // Curved closed-eye lid line (oriented along the head axis so it reads
-        // as a horizontal sleeping eyelid when moving left/right).
-        ctx.lineWidth = 2.0;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(eyeCx - 0.5, eyeCy - 2.6);
-        ctx.quadraticCurveTo(eyeCx + 1.8, eyeCy, eyeCx - 0.5, eyeCy + 2.6);
-        ctx.stroke();
-        ctx.restore();
-
-        // Create sprite 7 on template row 1: half-open eye head (Reverse charged & ready).
-        ctx.drawImage(
-          s,
-          3 * spriteSize, spriteSize, spriteSize, spriteSize,
-          7 * spriteSize, spriteSize, spriteSize, spriteSize
-        );
-        ctx.save();
-        var halfEyeCx = 7 * spriteSize + 6.5;
-        var halfEyeCy = spriteSize + 9.0;
-        ctx.beginPath();
-        ctx.arc(halfEyeCx, halfEyeCy, 4.7, 0, Math.PI * 2);
-        ctx.clip();
-        // Clean bright white lower eye so it reads clearly even at small tile sizes.
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(halfEyeCx - 5, halfEyeCy - 5, 10, 10);
-        // Small crisp pupil peeking forward below the drooping eyelid.
-        ctx.fillStyle = '#000';
-        ctx.beginPath();
-        ctx.arc(halfEyeCx + 1.8, halfEyeCy - 1.8, 1.3, 0, Math.PI * 2);
-        ctx.fill();
-        // Drooping upper eyelid in worm colour covering the top ~42% (-x side).
-        ctx.fillStyle = spriteColour;
-        ctx.fillRect(halfEyeCx - 5, halfEyeCy - 5, 4.3, 10);
-        // Crisp horizontal eyelid crease (vertical in UP-facing sprite space).
-        ctx.strokeStyle = '#000';
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.moveTo(halfEyeCx - 0.7, halfEyeCy - 5);
-        ctx.lineTo(halfEyeCx - 0.7, halfEyeCy + 5);
-        ctx.stroke();
-        ctx.restore();
-        // Outer eye outline.
-        ctx.save();
-        ctx.strokeStyle = '#000';
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(halfEyeCx, halfEyeCy, 4.8, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-
         for (var i = 0; i < players; i++) {
-          var data = ctx.getImageData(0, spriteSize, spriteSheet.width, spriteSize);
+          var data = ctx.getImageData(0, spriteSize, s.width, spriteSize);
           self.colourizeImageData(data, hexToRgb(spriteColour),
                                         hexToRgb(drawStyle[i + 3]));
           ctx.putImageData(data, 0, (i + 2) * spriteSize);
