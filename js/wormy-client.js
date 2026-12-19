@@ -313,6 +313,7 @@ wormy.Client = function() {
     this.fx_ = new wormy.VisualEffects();
     this.bgCanvas_ = null;
     this.bgKey_ = null;
+    this.blinkCache_ = {};
     this.prevWormAudioState_ = null;
     this.voiceReceiveOnly_ = false;
     this.voiceConnectSeq_ = 0;
@@ -3049,6 +3050,43 @@ wormy.Client = function() {
       }
     },
 
+    isWormBlinking_: function(wormIndex, stateF) {
+      var stepInterval = this.moveInterval || 2;
+      var moveStep = Math.floor(stateF / stepInterval);
+      var msPerStep = Math.max(16, (this.gameInterval || 85) * stepInterval);
+      var minSteps = Math.max(10, Math.round(5000 / msPerStep));
+      var maxSteps = Math.max(minSteps + 1, Math.round(10000 / msPerStep));
+      var level = typeof this.level === 'number' ? this.level : 0;
+      var key = level + '|' + minSteps + '|' + maxSteps;
+      var seed = (level + 1) * 1009 + (wormIndex + 1) * 9176;
+
+      function nextDelta(idx) {
+        var h = ((seed * 374761393) ^ (idx * 668265263)) | 0;
+        h = Math.imul
+          ? Math.imul(h ^ (h >>> 13), 1274126177)
+          : ((h ^ (h >>> 13)) * 1274126177) | 0;
+        var r = ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+        return minSteps + Math.floor(r * (maxSteps - minSteps + 1));
+      }
+
+      var entry = this.blinkCache_[wormIndex];
+      if (!entry || entry.key !== key || moveStep < entry.prevStep) {
+        entry = {
+          key: key,
+          index: 0,
+          prevStep: 0,
+          nextStep: nextDelta(0),
+        };
+        this.blinkCache_[wormIndex] = entry;
+      }
+      while (entry.nextStep < moveStep) {
+        entry.prevStep = entry.nextStep;
+        entry.index++;
+        entry.nextStep += nextDelta(entry.index);
+      }
+      return moveStep === entry.nextStep;
+    },
+
     drawSprite: function(ctx, spriteSheet, blockSize, spriteX, spriteY, blockX, blockY) {
       ctx.drawImage(spriteSheet,
         spriteX * spriteSize, spriteY * spriteSize, spriteSize, spriteSize,
@@ -3177,7 +3215,7 @@ wormy.Client = function() {
                 if (rotate == 3)
                   ctx.scale(1, -1);
                 if (state.p[i].s == 0)
-                  sprite = 3;
+                  sprite = this.isWormBlinking_(i, state.f) ? 6 : 3;
                 else
                   sprite = 4;
               } else if (j == state.p[i].t.length - 1) {
