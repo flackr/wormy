@@ -537,6 +537,33 @@ body.touch .touch {
   min-height: 16px;
 }
 
+.lobby-error:empty {
+  display: none;
+}
+
+#dialogs .dialog > .dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin: 0 15px 10px 15px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 12px;
+}
+
+.github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #cbd5e1;
+  text-decoration: none;
+}
+
+.github-link:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
 .room-status-bar {
   display: flex;
   align-items: center;
