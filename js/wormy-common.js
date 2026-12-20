@@ -320,6 +320,67 @@ var wormy = function() {
 
     targetGameInterval: 85,
 
+    // Escalating respawn wait when a player dies repeatedly within quickDeathThresholdSec.
+    quickDeathThresholdSec: 10,
+    surviveClearSec: 15,
+    respawnPenaltyBaseSec: 2,
+    respawnPenaltyMaxSec: 30,
+
+    secondsToFrames: function(seconds) {
+      var interval = this.gameInterval > 0 ? this.gameInterval : this.targetGameInterval;
+      return Math.max(1, Math.round((seconds * 1000) / interval));
+    },
+
+    getQuickDeathThresholdFrames: function() {
+      return this.secondsToFrames(this.quickDeathThresholdSec);
+    },
+
+    getSurviveClearFrames: function() {
+      return this.secondsToFrames(this.surviveClearSec);
+    },
+
+    computeRespawnPenaltyFrames: function(quickDeaths) {
+      if (!quickDeaths || quickDeaths <= 0) return 0;
+      var sec = Math.min(
+        this.respawnPenaltyMaxSec,
+        this.respawnPenaltyBaseSec * Math.pow(2, quickDeaths - 1)
+      );
+      return this.secondsToFrames(sec);
+    },
+
+    applyQuickDeathPenalty_: function(worm, deathFrame) {
+      var spawnFrame = typeof worm.sf === 'number' ? worm.sf : deathFrame;
+      var livedFrames = Math.max(0, deathFrame - spawnFrame);
+      var prevQd = worm.qd || 0;
+      if (livedFrames < this.getQuickDeathThresholdFrames()) {
+        worm.qd = prevQd + 1;
+        var waitFrames = this.computeRespawnPenaltyFrames(worm.qd);
+        worm.rf = deathFrame + waitFrames;
+        worm.rt = waitFrames;
+      } else if (livedFrames >= this.getSurviveClearFrames()) {
+        worm.qd = 0;
+        worm.rf = 0;
+        worm.rt = 0;
+      } else {
+        worm.qd = Math.max(0, prevQd - 1);
+        worm.rf = 0;
+        worm.rt = 0;
+      }
+    },
+
+    getRespawnCooldownFrames: function(worm, frame) {
+      if (!worm || worm.s != 1 || !worm.rf) return 0;
+      var curFrame = frame !== undefined ? frame : (this.state_ ? this.state_.f : this.frame);
+      return Math.max(0, worm.rf - curFrame);
+    },
+
+    getRespawnCooldownSeconds: function(worm, frame) {
+      var rem = this.getRespawnCooldownFrames(worm, frame);
+      if (rem <= 0) return 0;
+      var interval = this.gameInterval > 0 ? this.gameInterval : this.targetGameInterval;
+      return Math.ceil((rem * interval) / 1000);
+    },
+
     moveVectors: [[-1, 0], [0, 1], [1, 0], [0, -1]],
 
     powers: [{
@@ -366,6 +427,9 @@ var wormy = function() {
         if (this.baseGameState_.p[i].s == 0)
           this.baseGameState_.p[i].s = 1;
         this.baseGameState_.p[i].t = [];
+        this.baseGameState_.p[i].rf = 0;
+        this.baseGameState_.p[i].rt = 0;
+        this.baseGameState_.p[i].qd = 0;
       }
       this.baseGameState_.food = [];
       this.state_ = clone(this.baseGameState_);
@@ -578,7 +642,11 @@ var wormy = function() {
             uid: md[i].uid, // Stable Lobby owner key (<userId>:<localIndex>)
             e: 0,  // Energy
             p: 0, // Power (none)
-            f: 0  // Using power?
+            f: 0,  // Using power?
+            sf: g.f, // Spawn frame
+            qd: md[i].qd || 0, // Consecutive quick deaths
+            rf: 0, // Earliest frame allowed to respawn
+            rt: 0  // Total respawn penalty frames (for countdown bar)
           };
           g.l[g.p[md[i].p].t[0][0]][g.p[md[i].p].t[0][1]][1] = md[i].p + 3;
         } else if (md[i].t == 'd') { // Disconnect.
@@ -592,9 +660,11 @@ var wormy = function() {
         } else if (md[i].t == 'r') { // Revive.
           if (g.p.length > md[i].p &&
               g.p[md[i].p].t.length == 0 &&
-              g.p[md[i].p].s == 1) {
+              g.p[md[i].p].s == 1 &&
+              g.f >= (g.p[md[i].p].rf || 0)) {
             var prevName = g.p[md[i].p].n;
             var prevUid = g.p[md[i].p].uid;
+            var prevQd = g.p[md[i].p].qd || 0;
             this.clearTail(g, md[i].p);
             g.p[md[i].p] = {
               t: [md[i].l],
@@ -604,7 +674,11 @@ var wormy = function() {
               uid: prevUid,
               e: 0,
               p: 0,
-              f: 1
+              f: 1,
+              sf: g.f,
+              qd: prevQd,
+              rf: 0,
+              rt: 0
             };
             g.l[g.p[md[i].p].t[0][0]][g.p[md[i].p].t[0][1]][1] = md[i].p + 3;
           }
@@ -624,6 +698,11 @@ var wormy = function() {
       var offset = Math.floor(g.f / this.moveInterval) % g.p.length;
       for (var i = 0; i < g.p.length; i++) {
         var pi = (i + offset) % g.p.length;
+        // Clear quick-death respawn penalty once the worm has stayed alive long enough.
+        if (g.p[pi].s == 0 && g.p[pi].qd > 0 &&
+            (g.f - (g.p[pi].sf || 0)) >= this.getSurviveClearFrames()) {
+          g.p[pi].qd = 0;
+        }
         if (g.p[pi].p) {
           if (g.p[pi].e <= 0) {
             g.p[pi].e = 0;
@@ -692,6 +771,7 @@ var wormy = function() {
             }
             g.p[pi].s = 1;
             g.p[pi].l = 0;
+            this.applyQuickDeathPenalty_(g.p[pi], g.f);
           } else {
             g.p[pi].t.splice(0, 0, next);
             g.l[next[0]][next[1]][next[2]] = pi + 3;

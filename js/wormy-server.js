@@ -53,6 +53,7 @@ wormy.Server = function() {
     this.game_ = null;
     this.clients = [];
     this.worms = [];
+    this.ownerRespawnPenalty_ = {};
     this.frame = 0;
     this.gameStartTime_ = this.now();
 
@@ -327,6 +328,32 @@ wormy.Server = function() {
       this.worms[playerNo].idle = isIdle ? this.frame : undefined;
     },
 
+    recordOwnerPenalty_: function(ownerKey, wormState, treatAliveAsQuickLeave) {
+      if (!ownerKey || !wormState) return { rf: 0, qd: 0 };
+      var rf = 0;
+      var qd = 0;
+      if (treatAliveAsQuickLeave && wormState.s == 0) {
+        var simWorm = {
+          sf: wormState.sf,
+          qd: wormState.qd || 0,
+          rf: 0,
+          rt: 0,
+        };
+        this.applyQuickDeathPenalty_(simWorm, this.frame);
+        rf = simWorm.rf || 0;
+        qd = simWorm.qd || 0;
+      } else {
+        rf = wormState.rf || 0;
+        qd = wormState.qd || 0;
+      }
+      if (rf > this.frame || qd > 0) {
+        this.ownerRespawnPenalty_[ownerKey] = { rf: rf, qd: qd };
+      } else {
+        delete this.ownerRespawnPenalty_[ownerKey];
+      }
+      return { rf: rf, qd: qd };
+    },
+
     disconnectIdleWorms: function() {
       var accounted = [];
       var reaped = false;
@@ -335,11 +362,19 @@ wormy.Server = function() {
           if (this.clients[i].worms[j] >= 0) {
             var pno = this.clients[i].worms[j];
             accounted.push(pno);
+            var ownedWorm = this.state_.p.length > pno ? this.state_.p[pno] : null;
+            var onRespawnCooldown = Boolean(
+              ownedWorm && this.getRespawnCooldownFrames(ownedWorm, this.frame) > 0
+            );
             if (this.worms.length > pno &&
                 this.worms[pno].idle !== undefined) {
-              if (this.state_.p[pno] && this.state_.p[pno].s == 0)
+              if ((ownedWorm && ownedWorm.s == 0) || onRespawnCooldown)
                 this.setPlayerIdle(pno, false);
               else if (this.frame - this.worms[pno].idle > idleFrames) {
+                var reapedOwner =
+                  (ownedWorm && ownedWorm.uid) ||
+                  makeOwnerKey(this.clients[i].userId, j);
+                this.recordOwnerPenalty_(reapedOwner, ownedWorm, false);
                 this.clients[i].worms[j] = -1;
                 this.clients[i].s.emit('control', [-1, j]);
                 this.deliverControlCommand({
@@ -353,9 +388,10 @@ wormy.Server = function() {
                 this.setPlayerIdle(pno, false);
                 reaped = true;
               }
-            } else if (this.state_.p.length > pno &&
-                       this.state_.p[pno].s != 0 &&
-                       this.state_.p[pno].t.length == 0) {
+            } else if (ownedWorm &&
+                       ownedWorm.s != 0 &&
+                       ownedWorm.t.length == 0 &&
+                       !onRespawnCooldown) {
               this.setPlayerIdle(pno, true);
             }
           }
@@ -369,6 +405,9 @@ wormy.Server = function() {
           if (this.worms.length <= i || this.worms[i].idle === undefined) {
             this.setPlayerIdle(i, true);
           } else if (this.frame - this.worms[i].idle > reconnectGraceFrames) {
+            if (this.state_.p[i] && this.state_.p[i].uid) {
+              this.recordOwnerPenalty_(this.state_.p[i].uid, this.state_.p[i], false);
+            }
             this.deliverControlCommand({
               t: 'q',
               p: i,
@@ -435,6 +474,7 @@ wormy.Server = function() {
       this.moves_ = [];
       while (this.moves_.length < this.playAt + 1)
         this.moves_.push([]);
+      this.ownerRespawnPenalty_ = {};
       for (var i = 0; i < this.clients.length; i++) {
         for (var j = 0; j < this.clients[i].coolDown.length; j++)
           this.clients[i].coolDown[j] = 0;
@@ -676,6 +716,7 @@ wormy.Server = function() {
 
         // If this userId already owns a live/recoverable snake for this localIndex, reclaim it!
         var ownerKey = makeOwnerKey(self.clients[i].userId, localIndex);
+        var ownerPenalty = ownerKey ? self.ownerRespawnPenalty_[ownerKey] : null;
         var existingWorm = self.findWormByOwner(ownerKey);
         if (existingWorm >= 0) {
           var existingName =
@@ -686,7 +727,8 @@ wormy.Server = function() {
           if (
             self.state_.p[existingWorm] &&
             self.state_.p[existingWorm].s == 1 &&
-            self.state_.p[existingWorm].t.length == 0
+            self.state_.p[existingWorm].t.length == 0 &&
+            self.getRespawnCooldownFrames(self.state_.p[existingWorm], self.frame) <= 0
           ) {
             var reviveLoc = self.findRun(10);
             if (reviveLoc) {
@@ -696,12 +738,21 @@ wormy.Server = function() {
           return;
         }
 
+        // Enforce carried-over quick-death respawn cooldown across leave/rejoin.
+        if (ownerPenalty && ownerPenalty.rf > self.frame) {
+          return;
+        }
+
         // Create addplayer message for current player.
         var evt = self.createNewWormEvent();
         if (evt) {
           evt.n = playerName;
           if (ownerKey) {
             evt.uid = ownerKey;
+          }
+          if (ownerPenalty && ownerPenalty.qd > 0) {
+            evt.qd = ownerPenalty.qd;
+            delete self.ownerRespawnPenalty_[ownerKey];
           }
           socket.emit('control', [evt.p, localIndex]);
           self.deliverControlCommand({
@@ -731,7 +782,15 @@ wormy.Server = function() {
           data.p = self.clients[i].worms[j];
           if (data.p < 0)
             return;
-          self.clients[i].coolDown[j] = self.frame + coolDownFrames;
+          var leaveWorm = self.state_.p[data.p];
+          var leaveOwnerKey =
+            (leaveWorm && leaveWorm.uid) ||
+            makeOwnerKey(self.clients[i].userId, j);
+          var penalty = self.recordOwnerPenalty_(leaveOwnerKey, leaveWorm, true);
+          self.clients[i].coolDown[j] = Math.max(
+            self.frame + coolDownFrames,
+            penalty.rf || 0
+          );
           // Track immediately that they no longer control this worm.
           self.clients[i].worms[j] = -1;
           socket.emit('control', [-1, j]);
@@ -752,7 +811,8 @@ wormy.Server = function() {
         if (data.t == 'r') {
           if (!self.state_.p[data.p] ||
               self.state_.p[data.p].s != 1 ||
-              self.state_.p[data.p].t.length != 0)
+              self.state_.p[data.p].t.length != 0 ||
+              self.getRespawnCooldownFrames(self.state_.p[data.p], self.frame) > 0)
             return;
           data.l = self.findRun(10);
           if (!data.l) return;

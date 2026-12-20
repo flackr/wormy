@@ -1704,6 +1704,7 @@ wormy.Client = function() {
         this.resetTurnQueue_(j);
       }
       this.resetPlayers([]);
+      this.updateRespawnBanner_();
       setRoomCodeInUrl(null);
       this.updateRoomStatusBar_();
       this.updateConnectionBadge_({ status: 'connected' });
@@ -2050,8 +2051,12 @@ wormy.Client = function() {
     },
 
     resetWorm_: function(worm) {
-      // Only reset if the worm is dead and has no tail.
-      if (!this.state_.p[worm] || (this.state_.p[worm].s == 1 && this.state_.p[worm].t.length == 0)) {
+      // Only reset if the worm is dead, has no tail, and respawn cooldown has elapsed.
+      var wormState = this.state_ && this.state_.p ? this.state_.p[worm] : null;
+      if (wormState && this.getRespawnCooldownFrames(wormState) > 0) {
+        return;
+      }
+      if (!wormState || (wormState.s == 1 && wormState.t.length == 0)) {
         for (var i = 0; i < this.localPlayers_.length; i++) {
           if (this.localPlayers_[i].w == worm) {
             this.resetTurnQueue_(i);
@@ -2499,8 +2504,54 @@ wormy.Client = function() {
       this.updateVoiceIndicators_();
     },
 
+    updateRespawnBanner_: function() {
+      var banner = $('respawn-banner');
+      if (!banner) return;
+      if (!this.activeRoom_ || !this.state_ || !this.state_.p) {
+        banner.setAttribute('hidden', true);
+        return;
+      }
+      var waiting = [];
+      for (var i = 0; i < this.localPlayers_.length; i++) {
+        var wIdx = this.localPlayers_[i].w;
+        if (wIdx < 0 || wIdx >= this.state_.p.length) continue;
+        var w = this.state_.p[wIdx];
+        if (!w || w.s !== 1) continue;
+        var sec = this.getRespawnCooldownSeconds(w);
+        if (sec > 0) {
+          waiting.push({
+            name: w.n || ('Player ' + (i + 1)),
+            sec: sec,
+            qd: w.qd || 0,
+          });
+        }
+      }
+      if (waiting.length === 0) {
+        banner.setAttribute('hidden', true);
+        return;
+      }
+      var text;
+      if (waiting.length === 1) {
+        text = 'Respawn in ' + waiting[0].sec + 's';
+        if (waiting[0].qd >= 2) {
+          text += ' \u2014 stay alive longer to reset wait';
+        }
+      } else {
+        var parts = [];
+        for (var k = 0; k < waiting.length; k++) {
+          parts.push(waiting[k].name + ': respawn in ' + waiting[k].sec + 's');
+        }
+        text = parts.join(' \u00b7 ');
+      }
+      if (banner.textContent !== text) {
+        banner.textContent = text;
+      }
+      banner.removeAttribute('hidden');
+    },
+
     updateScores: function() {
       this.syncConnectedPlayers_();
+      this.updateRespawnBanner_();
       var playerScore = function(playerNode) {
         if (playerNode.classList.contains('waiting')) {
           return playerNode.local ? -10 : -20;
@@ -2523,6 +2574,9 @@ wormy.Client = function() {
           var powerup = 0;
           var usingPower = false;
           var isDead = false;
+          var cooldownFrames = 0;
+          var cooldownTotal = 0;
+          var cooldownSec = 0;
           if (this.state_.p.length > pno && this.state_.p[pno]) {
             var worm = this.state_.p[pno];
             if (worm.t) {
@@ -2532,6 +2586,11 @@ wormy.Client = function() {
             powerup = worm.p || 0;
             usingPower = Boolean(worm.s === 0 && worm.f === 1 && powerup > 0);
             isDead = worm.s !== 0;
+            if (isDead) {
+              cooldownFrames = this.getRespawnCooldownFrames(worm);
+              cooldownTotal = worm.rt || cooldownFrames;
+              cooldownSec = this.getRespawnCooldownSeconds(worm);
+            }
           }
           if (progress > 1) progress = 1;
           var pct = Math.round(100 * progress);
@@ -2561,15 +2620,37 @@ wormy.Client = function() {
               powerBadge.title = powerLabel;
             }
           }
+          var meterEl = players[i].getElementsByClassName('length-meter')[0];
           var pbar = players[i].getElementsByClassName('bar')[0];
-          if (pbar) {
-            pbar.style.width = pct + '%';
-          }
           var pctEl = players[i].getElementsByClassName('length-pct')[0];
-          if (pctEl) {
-            pctEl.textContent = pct + '%';
+          var onCooldown = Boolean(isDead && cooldownSec > 0);
+          if (onCooldown) {
+            var cdPct = cooldownTotal > 0
+              ? Math.max(0, Math.min(100, Math.round((100 * cooldownFrames) / cooldownTotal)))
+              : 100;
+            if (pbar) {
+              pbar.style.width = cdPct + '%';
+            }
+            if (pctEl) {
+              pctEl.textContent = cooldownSec + 's';
+            }
+            if (meterEl) {
+              var cdTitle = 'Respawn in ' + cooldownSec + 's (repeated quick deaths increase wait time)';
+              if (meterEl.title !== cdTitle) meterEl.title = cdTitle;
+            }
+          } else {
+            if (pbar) {
+              pbar.style.width = pct + '%';
+            }
+            if (pctEl) {
+              pctEl.textContent = pct + '%';
+            }
+            if (meterEl && meterEl.title) {
+              meterEl.title = '';
+            }
           }
           players[i].classList.toggle('dead', isDead);
+          players[i].classList.toggle('respawn-cooldown', onCooldown);
           players[i].progress = progress;
         }
         if (i > 0 && playerScore(players[i - 1]) < playerScore(players[i]))
