@@ -31,7 +31,7 @@ Eating colored food grants the matching powerup. Each powerup uses an energy bar
 
 ## Features
 
-- **Online Peer-to-Peer Multiplayer:** Host or join **Public**, **Friends-only**, or **Private (invite code)** rooms with configurable game speed (`0–10`) and one-click invite links. Seamless host migration keeps the match running even if the original host leaves, and brief disconnect protection lets you reclaim your worm if your connection blips.
+- **Online Peer-to-Peer Multiplayer:** Connectivity, room discovery, WebRTC peer-to-peer networking, host migration, and voice chat are handled through **[Lobby](https://github.com/flackr/lobby/)**. Host or join **Public**, **Friends-only**, or **Private (invite code)** rooms with configurable game speed (`0–10`) and one-click invite links — seamless host migration keeps the match running even if the original host leaves, and brief disconnect protection lets you reclaim your worm if your connection blips.
 - **Shared-Keyboard Local Multiplayer:** Play with up to **3 players on one keyboard** — either on your own or together in the same online room with remote friends.
 - **Desktop & Mobile Touch Support:** Responsive keyboard controls with input turn queueing for tight, reliable corners, plus an on-screen touch D-pad and power/respawn button for phones and tablets.
 - **Built-in Voice Chat:** Talk with players in your room using **Voice activation** (with an adjustable threshold and live mic level meter), **Push-to-talk** (`Space`), **Open mic**, or **Listen only** mode. Click any player's speaker icon in the HUD to adjust their individual volume or mute them.
