@@ -3,7 +3,7 @@
 // Most of the code in this file is copied or heavily derived from
 // https://developers.google.com/web/fundamentals/primers/service-workers/
 
-var CACHE_VERSION = 27; // update this value when updating the app
+var CACHE_VERSION = 28; // update this value when updating the app
 var CACHE_NAME = 'wormy-cache-v' + CACHE_VERSION;
 var urlsToCache = [
   '.',
@@ -35,9 +35,18 @@ self.addEventListener('install', function(event) {
     caches.open(CACHE_NAME)
       .then(function(cache) {
         console.log('Opened cache "' + CACHE_NAME + '"; storing ["' + urlsToCache.join('", "') + '"].');
-        return cache.addAll(urlsToCache);
+        var requests = urlsToCache.map(function(url) {
+          return new Request(url, { cache: 'reload' });
+        });
+        return cache.addAll(requests);
       })
   );
+});
+
+self.addEventListener('message', function(event) {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 // fetch event: when the service worker is active, this event intercepts all
@@ -55,38 +64,35 @@ self.addEventListener('fetch', function(event) {
     return;
   }
   event.respondWith(
-    caches.match(event.request)
-      .then(function(response) {
-        // Cache hit - return response
-        if (response) {
-          console.log('Returning cached result for "' + event.request.url + '"')
-          return response;
-        }
-
-        return fetch(event.request).then(
-          function(response) {
-            // Check if we received a valid response
-            if(!response || response.status !== 200 || response.type !== 'basic') {
-              return response;
-            }
-
-            // IMPORTANT: Clone the response. A response is a stream
-            // and because we want the browser to consume the response
-            // as well as the cache consuming the response, we need
-            // to clone it so we have two streams.
-            var responseToCache = response.clone();
-
-            caches.open(CACHE_NAME)
-              .then(function(cache) {
-                console.log('Opened cache for "' + event.request.url + '"')
-                cache.put(event.request, responseToCache);
-              });
-
+    caches.open(CACHE_NAME)
+      .then(function(cache) {
+        return cache.match(event.request).then(function(response) {
+          // Cache hit - return response
+          if (response) {
+            console.log('Returning cached result for "' + event.request.url + '"');
             return response;
           }
-        );
+
+          return fetch(event.request).then(
+            function(response) {
+              // Check if we received a valid response
+              if (!response || response.status !== 200 || response.type !== 'basic') {
+                return response;
+              }
+
+              // IMPORTANT: Clone the response. A response is a stream
+              // and because we want the browser to consume the response
+              // as well as the cache consuming the response, we need
+              // to clone it so we have two streams.
+              var responseToCache = response.clone();
+              cache.put(event.request, responseToCache);
+
+              return response;
+            }
+          );
+        });
       })
-    );
+  );
 });
 
 // activate event: this is called when the service worker is installed AND the
@@ -103,7 +109,9 @@ self.addEventListener('activate', function(event) {
           }
         })
       );
+    }).then(function() {
+      console.log('Cleared out all previous cache except ["' + cacheWhitelist.join('", "') + '"]');
+      return self.clients.claim();
     })
   );
-  console.log('Cleared out all previous cache except ["' + cacheWhitelist.join('", "') + '"]')
 });
