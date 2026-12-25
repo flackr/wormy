@@ -3,7 +3,7 @@
 // Most of the code in this file is copied or heavily derived from
 // https://developers.google.com/web/fundamentals/primers/service-workers/
 
-var CACHE_VERSION = 28; // update this value when updating the app
+var CACHE_VERSION = 29; // update this value when updating the app
 var CACHE_NAME = 'wormy-cache-v' + CACHE_VERSION;
 var urlsToCache = [
   '.',
@@ -22,6 +22,7 @@ var urlsToCache = [
   'js/wormy-common.js',
   'js/wormy-fx.js',
   'js/wormy-levels.js',
+  'js/wormy-phones.js',
   'js/wormy-server.js',
   'js/wormy-sound.js',
 ];
@@ -59,6 +60,7 @@ self.addEventListener('fetch', function(event) {
   if (
     event.request.method !== 'GET' ||
     reqUrl.origin !== self.location.origin ||
+    reqUrl.pathname.indexOf('/controller-plus/') !== -1 ||
     reqUrl.search
   ) {
     return;

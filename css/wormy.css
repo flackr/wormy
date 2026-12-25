@@ -1030,3 +1030,27 @@ button.voice-muted {
   background: rgba(255, 255, 255, 0.14);
   color: #fff;
 }
+
+#phone-panel {
+  position: fixed;
+  z-index: 10;
+  top: 10px;
+  right: 10px;
+  box-sizing: border-box;
+  width: min(340px, 95vw);
+  max-height: 94vh;
+  overflow: auto;
+  padding: 14px;
+  color: white;
+  background: #282828;
+  border: 1px solid #aaa;
+  border-radius: 10px;
+  font: 14px/1.4 sans-serif;
+}
+
+#phone-hide { float: right; }
+#phone-status, #phone-open { color: #a4f59b; }
+#phone-invite { text-align: center; }
+#phone-qr { width: 208px; max-width: 90%; padding: 8px; background: white; }
+#phone-code { font-weight: bold; }
+#phone-seats { white-space: pre-line; overflow-wrap: anywhere; margin-top: 10px; }

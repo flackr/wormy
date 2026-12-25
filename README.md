@@ -65,3 +65,33 @@ Eating colored food grants the matching powerup. Each powerup uses an energy bar
 
 - Tap or slide on the on-screen **D-pad** to steer your worm.
 - Tap the **center button** to join or respawn when out of play, or to activate your powerup while alive.
+
+### Optional phone controllers
+
+Run `python3 tools/phones.py` once (Python 3.9+), then serve as usual, e.g.
+`python3 -m http.server 9000 --bind 127.0.0.1`. Serve .mjs as JavaScript.
+Use HTTPS outside localhost. The installer checks a pinned GitHub archive
+SHA-256 and copies only host modules and the license. Keep the versioned
+directory with the game if enabling phones on a static host. The SDK is
+source-available under the [Controller+ SDK Integration License 0.1](https://github.com/controller-plus/sdk/blob/187c96002d2d372bbda6820a3cc6f713dfbbb21f/LICENSE.md)
+(All Blue LLC), separate from Wormy's MIT license. Retain its notices.
+
+Enter a Wormy game as usual. Dismiss instructions. Select **Phones** →
+**Connect phones**. Keep the QR private. Scan or enter the code in Controller+,
+use Auto layout and tap Join. Hide the panel to play, reopen for late arrivals.
+One phone reserves one free local slot, starting with P3 so touch remains
+available until P1 is taken. Its keys return when freed. The lower button
+joins, respawns or toggles the shown power. Tap Leave twice within three
+seconds to quit that seat. While reconnecting, worms still move and can
+die. Release controls on return and tap once if asked to sync. Reuse the same tab within five minutes.
+The server may retire idle dead worms. Stop with **Disconnect phones**.
+Omit the optional directory to disable the service. With the SDK installed,
+run `node tests/phones.mjs` (Node 24) for a local offline simulation.
+
+Only Connect loads the local SDK and opens a hosted room. Trust Controller+
+for relay discovery, signaling, names, private views, fallback input and
+the current phone page. Input may also use WebRTC. Its hosted phone page
+can send usage counts (see [shipping](https://github.com/controller-plus/sdk/blob/187c96002d2d372bbda6820a3cc6f713dfbbb21f/docs/shipping.md)).
+No Lobby tokens or voice controls are sent to phones. Worm names are
+visible to other game participants. The optional modules bypass the
+service worker. Ordinary play retains its existing Lobby dependency.
