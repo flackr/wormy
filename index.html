@@ -106,9 +106,16 @@
           </label>
           <div id="setting-vad-row" class="setting-subrow" hidden>
             <label class="setting-row">
+              <span>Mic sensitivity:</span>
+              <select id="setting-vad-mode">
+                <option value="auto" selected>Auto (adaptive)</option>
+                <option value="manual">Manual</option>
+              </select>
+            </label>
+            <label class="setting-row">
               <span>Activation threshold:</span>
-              <input type="range" id="setting-vad-threshold" min="0.005" max="0.2" step="0.005" value="0.02">
-              <span id="setting-vad-threshold-value" class="setting-value">0.020</span>
+              <input type="range" id="setting-vad-threshold" min="0.005" max="0.2" step="0.005" value="0.01">
+              <span id="setting-vad-threshold-value" class="setting-value">Auto</span>
             </label>
             <div class="voice-meter-row">
               <span>Mic level:</span>

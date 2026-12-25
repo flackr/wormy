@@ -30,6 +30,7 @@ wormy.Client = function() {
     visualEffects: true,
     sounds: true,
     voiceMode: 'listen',
+    vadMode: 'auto',
     vadThreshold: 0.01,
     voiceMuted: false,
     voiceMasterVolume: 1.0,
@@ -42,6 +43,7 @@ wormy.Client = function() {
       visualEffects: DEFAULT_SETTINGS.visualEffects,
       sounds: DEFAULT_SETTINGS.sounds,
       voiceMode: DEFAULT_SETTINGS.voiceMode,
+      vadMode: DEFAULT_SETTINGS.vadMode,
       vadThreshold: DEFAULT_SETTINGS.vadThreshold,
       voiceMuted: DEFAULT_SETTINGS.voiceMuted,
       voiceMasterVolume: DEFAULT_SETTINGS.voiceMasterVolume,
@@ -67,6 +69,9 @@ wormy.Client = function() {
         VALID_VOICE_MODES.indexOf(parsed.voiceMode) !== -1
       ) {
         settings.voiceMode = parsed.voiceMode;
+      }
+      if (parsed.vadMode === 'manual' || parsed.vadMode === 'auto') {
+        settings.vadMode = parsed.vadMode;
       }
       if (typeof parsed.vadThreshold === 'number' && isFinite(parsed.vadThreshold)) {
         settings.vadThreshold = Math.max(0.005, Math.min(0.2, parsed.vadThreshold));
@@ -483,6 +488,7 @@ wormy.Client = function() {
       var fxEl = $('setting-visual-effects');
       var soundsEl = $('setting-sounds');
       var voiceModeEl = $('setting-voice-mode');
+      var vadModeEl = $('setting-vad-mode');
       var vadEl = $('setting-vad-threshold');
 
       if (gridEl) {
@@ -529,12 +535,34 @@ wormy.Client = function() {
         });
       }
 
+      if (vadModeEl) {
+        vadModeEl.value = this.settings_.vadMode;
+        vadModeEl.addEventListener('change', function() {
+          var vadMode = vadModeEl.value === 'manual' ? 'manual' : 'auto';
+          self.settings_.vadMode = vadMode;
+          saveSettings(self.settings_);
+          self.updateVadDisplay_();
+          if (
+            self.activeRoom_ &&
+            self.activeRoom_.voice &&
+            self.activeRoom_.voice.connected &&
+            !self.voiceReceiveOnly_
+          ) {
+            self.activeRoom_.voice.setVadConfig({
+              mode: vadMode,
+              threshold: self.settings_.vadThreshold,
+            });
+          }
+        });
+      }
+
       if (vadEl) {
         vadEl.value = String(this.settings_.vadThreshold);
         vadEl.addEventListener('input', function() {
           var val = parseFloat(vadEl.value);
           if (!isFinite(val)) val = DEFAULT_SETTINGS.vadThreshold;
           val = Math.max(0.005, Math.min(0.2, val));
+          self.settings_.vadMode = 'manual';
           self.settings_.vadThreshold = val;
           saveSettings(self.settings_);
           self.updateVadDisplay_();
@@ -544,7 +572,10 @@ wormy.Client = function() {
             self.activeRoom_.voice.connected &&
             !self.voiceReceiveOnly_
           ) {
-            self.activeRoom_.voice.setVadConfig({ threshold: val });
+            self.activeRoom_.voice.setVadConfig({
+              mode: 'manual',
+              threshold: val,
+            });
           }
         });
       }
@@ -908,15 +939,41 @@ wormy.Client = function() {
       }
     },
 
-    updateVadDisplay_: function() {
-      var val = this.settings_.vadThreshold;
+    updateVadDisplay_: function(liveThreshold) {
+      var isAuto = this.settings_.vadMode === 'auto';
+      var vadModeEl = $('setting-vad-mode');
+      if (vadModeEl) {
+        vadModeEl.value = isAuto ? 'auto' : 'manual';
+      }
+      var vadEl = $('setting-vad-threshold');
+      if (vadEl) {
+        vadEl.disabled = isAuto;
+      }
+      var voice = this.activeRoom_ && this.activeRoom_.voice;
+      var autoThreshold =
+        typeof liveThreshold === 'number' && isFinite(liveThreshold)
+          ? liveThreshold
+          : voice &&
+              typeof voice.effectiveVadThreshold === 'number' &&
+              isFinite(voice.effectiveVadThreshold)
+            ? voice.effectiveVadThreshold
+            : null;
+      var displayedVal =
+        isAuto && autoThreshold !== null
+          ? autoThreshold
+          : this.settings_.vadThreshold;
       var valEl = $('setting-vad-threshold-value');
       if (valEl) {
-        valEl.textContent = val.toFixed(3);
+        if (isAuto) {
+          valEl.textContent =
+            autoThreshold !== null ? 'Auto · ' + autoThreshold.toFixed(3) : 'Auto';
+        } else {
+          valEl.textContent = this.settings_.vadThreshold.toFixed(3);
+        }
       }
       var marker = $('voice-threshold-marker');
       if (marker) {
-        var pct = Math.min(100, Math.max(0, (val / 0.25) * 100));
+        var pct = Math.min(100, Math.max(0, (displayedVal / 0.25) * 100));
         marker.style.left = pct + '%';
       }
     },
@@ -945,7 +1002,14 @@ wormy.Client = function() {
       }
     },
 
-    updateVoiceMeter_: function(rms, speaking) {
+    updateVoiceMeter_: function(rms, speaking, effectiveThreshold) {
+      if (
+        this.settings_.vadMode === 'auto' &&
+        typeof effectiveThreshold === 'number' &&
+        isFinite(effectiveThreshold)
+      ) {
+        this.updateVadDisplay_(effectiveThreshold);
+      }
       var fill = $('voice-level-fill');
       var label = $('voice-speaking-label');
       if (fill) {
@@ -1087,8 +1151,12 @@ wormy.Client = function() {
           if (!wantReceiveOnly) {
             room.voice.setMode(mode);
             room.voice.setMuted(Boolean(this.settings_.voiceMuted));
-            room.voice.setVadConfig({ threshold: this.settings_.vadThreshold });
+            room.voice.setVadConfig({
+              mode: this.settings_.vadMode,
+              threshold: this.settings_.vadThreshold,
+            });
           }
+          this.updateVadDisplay_();
           this.updateVoiceUi_();
           this.updateVoiceIndicators_();
           return;
@@ -1109,6 +1177,7 @@ wormy.Client = function() {
             mode: mode,
             muted: Boolean(this.settings_.voiceMuted),
             masterVolume: this.settings_.voiceMasterVolume,
+            vadMode: this.settings_.vadMode,
             vadThreshold: this.settings_.vadThreshold,
             vadHoldMs: 300,
           });
@@ -1120,6 +1189,7 @@ wormy.Client = function() {
         this.voiceAudioUnlocked_ = false;
         this.applyAllSavedPeerAudio_();
         this.setVoiceStatusMessage_('', false);
+        this.updateVadDisplay_();
         this.updateVoiceUi_();
         this.updateVoiceIndicators_();
         this.refreshVoiceVolumePopover_();
@@ -2802,8 +2872,8 @@ wormy.Client = function() {
             room.voice.on('participants', function(peers) {
               self.handleVoiceParticipants_(peers);
             }),
-            room.voice.on('level', function(rms, speaking) {
-              self.updateVoiceMeter_(rms, speaking);
+            room.voice.on('level', function(rms, speaking, effectiveThreshold) {
+              self.updateVoiceMeter_(rms, speaking, effectiveThreshold);
             })
           );
           if (typeof room.voice.getParticipants === 'function') {
