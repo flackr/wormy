@@ -13,6 +13,7 @@
 <script type="text/javascript" src="js/wormy-sound.js"></script>
 <script type="text/javascript" src="js/wormy-fx.js"></script>
 <script type="text/javascript" src="js/wormy-server.js"></script>
+<script type="text/javascript" src="js/wormy-phones.js"></script>
 <script type="text/javascript" src="js/wormy-client.js"></script>
 <script type="text/javascript" src="js/main.js"></script>
 </head>
@@ -250,6 +251,7 @@
           <span id="reconnecting-text">Reconnecting...</span>
         </span>
         <span class="room-status-actions">
+          <button id="phones" type="button" aria-controls="phone-panel" aria-expanded="false">Phones</button>
           <button id="voice-ptt-btn" class="icon-btn" type="button" title="Hold to talk (Space)" aria-label="Hold to talk (Space)" hidden>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -289,6 +291,20 @@
     </div>
   </div>
 </div>
+<section id="phone-panel" hidden aria-label="Phone controllers">
+  <button id="phone-hide" type="button">Hide</button>
+  <strong>Wormy · Controller+</strong>
+  <p id="phone-status" role="status"></p>
+  <div id="phone-invite" hidden>
+    <img id="phone-qr" alt="Scan to join Controller+">
+    <div>Scan with your camera and join in your browser.</div>
+    <div id="phone-code"></div>
+  </div>
+  <div id="phone-seats"></div>
+  <p>Three shared slots. Phones take free slots from P3 to P1. Tap Join, then steer with the D-pad. Press Leave twice to free your slot.</p>
+  <button id="phone-open" type="button">Connect phones</button>
+  <button id="phone-stop" type="button" hidden>Disconnect phones</button>
+</section>
 <div id="voice-volume-popover" class="voice-volume-popover" hidden>
   <div class="voice-popover-header">
     <span id="voice-popover-name" class="voice-popover-name"></span>

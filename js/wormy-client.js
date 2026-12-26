@@ -343,6 +343,7 @@ wormy.Client = function() {
         sentDir: -1,
       });
     this.panel = $('gameinfo');
+    this.phones_ = new wormy.Phones(this);
 
     this.initialize();
     this.layout();
@@ -1737,6 +1738,7 @@ wormy.Client = function() {
     },
 
     disconnect: async function() {
+      this.phones_.close();
       this.stop();
       this.soundEngine_.stopAllOngoing();
       if (this.fx_) {
@@ -1771,6 +1773,7 @@ wormy.Client = function() {
       }
       for (var j = 0; j < this.localPlayers_.length; j++) {
         this.localPlayers_[j].w = -1;
+        this.localPlayers_[j].requested = 0;
         this.resetTurnQueue_(j);
       }
       this.resetPlayers([]);
@@ -1895,6 +1898,7 @@ wormy.Client = function() {
     },
 
     showDialog: function(dialog, autoHide) {
+      this.phones_.hide();
       this.initializeDialog(dialog);
       if (!dialog.listeners && autoHide) {
         var self = this;
@@ -2116,6 +2120,7 @@ wormy.Client = function() {
     // Called when a worm is created or reclaimed, you take control immediately.
     takeControl: function(playerNo, localNo) {
       this.localPlayers_[localNo].w = playerNo;
+      this.localPlayers_[localNo].requested = 0;
       this.resetTurnQueue_(localNo);
       this.syncConnectedPlayers_();
     },
@@ -2202,7 +2207,22 @@ wormy.Client = function() {
       }
     },
 
+    startLocal_: function(i, name) {
+      // Protect a seat while waiting for control. A refused spawn has no reply.
+      this.localPlayers_[i].requested = performance.now() + 3000;
+      this.socket.emit('start', [i, name]);
+    },
+
+    powerLocal_: function(i) {
+      var index = this.localPlayers_[i].w;
+      var worm = this.state_.p[index];
+      if (!worm || worm.s !== 0) return;
+      if (worm.p == 3) this.resetTurnQueue_(i);
+      this.dispatchImmediateCommand({t: 'p', p: index, f: 1 - worm.f});
+    },
+
     handlePointerAt: function(x, y) {
+      if (this.localPlayers_[0].phone) return;
       if (!this.connection_) return;
       var i = 0;
       if (this.localPlayers_[i].w >= 0) {
@@ -2211,7 +2231,7 @@ wormy.Client = function() {
           return;
         }
       } else {
-        this.socket.emit('start', [i, $('name'+i).value]);
+        this.startLocal_(i, $('name'+i).value);
         return;
       }
     },
@@ -2228,6 +2248,11 @@ wormy.Client = function() {
     },
 
     handleTouchStartButton_: function(el, direction, evt) {
+      if (this.localPlayers_[0].phone) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        return;
+      }
       if (direction < 4) {
         this.handleDirection(0, direction);
       } else {
@@ -2238,17 +2263,11 @@ wormy.Client = function() {
               this.resetWorm_(this.localPlayers_[0].w);
             } else {
               // Use powerup.
-              var touchWorm = this.state_.p[this.localPlayers_[0].w];
-              if (touchWorm && touchWorm.p == 3) {
-                this.resetTurnQueue_(0);
-              }
-              this.dispatchImmediateCommand({
-                  t: 'p', p: this.localPlayers_[0].w,
-                  f: 1 - touchWorm.f});
+              this.powerLocal_(0);
             }
           } else {
             // If the player is not yet playing, start.
-            this.socket.emit('start', [0, $('name0').value]);
+            this.startLocal_(0, $('name0').value);
             this.hideDialog();
           }
         }
@@ -2297,6 +2316,7 @@ wormy.Client = function() {
         this.disconnect();
       } else if (this.connection_) {
         for (var i = 0; i < controls.length; i++) {
+          if (this.localPlayers_[i].phone) continue;
           if (this.localPlayers_[i].w >= 0) {
             for (var j = 0; j < controls[i].length; j++) {
               if (e.keyCode == controls[i][j]) {
@@ -2318,19 +2338,13 @@ wormy.Client = function() {
                   this.resetTurnQueue_(i);
                 } else if (j >= 6) { // Use power.
                   if (e.repeat) return;
-                  var powerWorm = this.state_.p[this.localPlayers_[i].w];
-                  if (powerWorm && powerWorm.p == 3) {
-                    this.resetTurnQueue_(i);
-                  }
-                  this.dispatchImmediateCommand({
-                      t: 'p', p: this.localPlayers_[i].w,
-                      f: 1 - powerWorm.f});
+                  this.powerLocal_(i);
                 }
               }
             }
           } else if (e.keyCode == controls[i][4]) {
             e.preventDefault();
-            this.socket.emit('start', [i, $('name'+i).value]);
+            this.startLocal_(i, $('name'+i).value);
           }    
         }
       }
@@ -2344,6 +2358,7 @@ wormy.Client = function() {
 
     handleBackground_: function() {
       if (pageHidden()) {
+        this.phones_.pause();
         this.hiddenAt_ = performance.now();
         this.soundEngine_.stopAllOngoing();
         this.setPushToTalkActive_(false);
@@ -2750,7 +2765,9 @@ wormy.Client = function() {
       for (var i = 0; i < this.localPlayers_.length; i++) {
         if (this.localPlayers_[i].w >= 0) {
           var nameEl = $('name' + i);
-          list.push([i, this.localPlayers_[i].w, nameEl ? nameEl.value : 'Player']);
+          var phone = this.localPlayers_[i].phone;
+          var name = phone ? phone.wormName : nameEl ? nameEl.value : 'Player';
+          list.push([i, this.localPlayers_[i].w, name]);
         }
       }
       return list;
